@@ -198,6 +198,16 @@ cd android
 
 ---
 
+## ПК-версія (Windows / Tauri v2)
+
+Окрема настільна версія в папці [`desktop/`](desktop/) на **Tauri v2 + React + TypeScript** із мінімальним споживанням RAM/GPU, системним треєм Windows, глобальними хоткеями та ігровим острівцем під CS2.
+
+- **Встановлення в 2 кліки**: завантажте `*-setup.exe` із релізів `pc-v*` на [GitHub Releases](https://github.com/ivanchuvak11/music-player/releases) (без прав адміністратора; `yt-dlp.exe` для YouTube завантажиться автоматично).
+- **Збірка через GitHub Actions**: [`.github/workflows/build-desktop-windows.yml`](.github/workflows/build-desktop-windows.yml) (`make_latest: false`, не заважає Android APK).
+- Детальна інструкція — у [`desktop/README.md`](desktop/README.md).
+
+---
+
 ## Команда
 
 | Учасник | Роль |
