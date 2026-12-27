@@ -21,6 +21,7 @@ public class SoundCloudController : ControllerBase
     // GET /api/soundcloud/search?q=lofi&limit=10
     [HttpGet("search")]
     [AllowAnonymous]
+    [EnableRateLimiting("search")]
     public async Task<IActionResult> Search(
         [FromQuery] string q,
         [FromQuery] int limit = 20,
@@ -45,6 +46,7 @@ public class SoundCloudController : ControllerBase
     // GET /api/soundcloud/tracks/{id}
     [HttpGet("tracks/{id}")]
     [AllowAnonymous]
+    [EnableRateLimiting("search")]
     public async Task<IActionResult> GetTrack(
         string id,
         CancellationToken cancellationToken)
@@ -93,16 +95,10 @@ public class SoundCloudController : ControllerBase
 
         if (!response.IsSuccessStatusCode)
         {
-            var statusCode = UpstreamStatusMapper.ToClientStatus(
-                response.StatusCode);
-            response.Dispose();
-
-            return StatusCode(
-                statusCode,
-                new
-                {
-                    message = "Unable to get SoundCloud stream."
-                });
+            return UpstreamStatusMapper.CreateErrorResult(
+                response,
+                Response,
+                "Unable to get SoundCloud stream.");
         }
 
         return new UpstreamStreamResult(response);

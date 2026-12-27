@@ -31,17 +31,32 @@ public class PlaylistsController : ControllerBase
 
     // GET /api/playlists
     [HttpGet]
-    public async Task<IActionResult> GetPlaylists()
+    public async Task<IActionResult> GetPlaylists(
+        [FromQuery] int? limit = null,
+        [FromQuery] int? offset = null)
     {
         var userId = GetCurrentUserId();
 
         if (userId is null)
             return Unauthorized();
 
-        var playlists = await _db.Playlists
+        var effectiveOffset = Math.Max(0, offset ?? 0);
+        var effectiveLimit = Math.Clamp(limit ?? 500, 1, 500);
+
+        var baseQuery = _db.Playlists
             .AsNoTracking()
-            .Where(p => p.UserId == userId)
+            .Where(p => p.UserId == userId);
+
+        var totalCount = await baseQuery.CountAsync();
+        if (Response is not null)
+        {
+            Response.Headers["X-Total-Count"] = totalCount.ToString();
+        }
+
+        var playlists = await baseQuery
             .OrderByDescending(p => p.CreatedAt)
+            .Skip(effectiveOffset)
+            .Take(effectiveLimit)
             .Select(p => new
             {
                 p.Id,
@@ -56,43 +71,67 @@ public class PlaylistsController : ControllerBase
 
     // GET /api/playlists/5
     [HttpGet("{id:int}")]
-    public async Task<IActionResult> GetPlaylist(int id)
+    public async Task<IActionResult> GetPlaylist(
+        int id,
+        [FromQuery] int? trackLimit = null,
+        [FromQuery] int? trackOffset = null)
     {
         var userId = GetCurrentUserId();
 
         if (userId is null)
             return Unauthorized();
 
-        var playlist = await _db.Playlists
+        var effectiveOffset = Math.Max(0, trackOffset ?? 0);
+        var effectiveLimit = Math.Clamp(trackLimit ?? 500, 1, 500);
+
+        var playlistMeta = await _db.Playlists
             .AsNoTracking()
             .Where(p => p.Id == id && p.UserId == userId)
             .Select(p => new
             {
                 p.Id,
                 p.Name,
-                p.CreatedAt,
-
-                Tracks = p.Tracks
-                    .OrderBy(t => t.AddedAt)
-                    .Select(t => new
-                    {
-                        t.Id,
-                        t.Source,
-                        t.ExternalId,
-                        t.Title,
-                        t.Artist,
-                        t.ArtworkUrl,
-                        t.DurationMs,
-                        t.AddedAt
-                    })
-                    .ToList()
+                p.CreatedAt
             })
             .SingleOrDefaultAsync();
 
-        if (playlist is null)
+        if (playlistMeta is null)
             return NotFound(new { message = "Playlist not found." });
 
-        return Ok(playlist);
+        var tracksQuery = _db.PlaylistTracks
+            .AsNoTracking()
+            .Where(t => t.PlaylistId == id);
+
+        var totalTracks = await tracksQuery.CountAsync();
+        if (Response is not null)
+        {
+            Response.Headers["X-Total-Count"] = totalTracks.ToString();
+        }
+
+        var tracks = await tracksQuery
+            .OrderBy(t => t.AddedAt)
+            .Skip(effectiveOffset)
+            .Take(effectiveLimit)
+            .Select(t => new
+            {
+                t.Id,
+                t.Source,
+                t.ExternalId,
+                t.Title,
+                t.Artist,
+                t.ArtworkUrl,
+                t.DurationMs,
+                t.AddedAt
+            })
+            .ToListAsync();
+
+        return Ok(new
+        {
+            playlistMeta.Id,
+            playlistMeta.Name,
+            playlistMeta.CreatedAt,
+            Tracks = tracks
+        });
     }
 
     // POST /api/playlists

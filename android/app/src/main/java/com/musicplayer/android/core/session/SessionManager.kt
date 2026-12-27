@@ -9,6 +9,7 @@ import androidx.security.crypto.MasterKey
 import com.musicplayer.android.core.audio.AudioTrack
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
 
 data class SavedPlaybackSession(
     val queue: List<AudioTrack>,
@@ -33,6 +34,9 @@ class SessionManager(context: Context) {
 
     @Volatile
     private var cachedRefreshToken: String? = null
+
+    private val sessionStateLock = Any()
+    private val sessionEpoch = AtomicLong(0L)
 
     init {
         val (p, encrypted) = createPrefs(appContext)
@@ -170,6 +174,11 @@ class SessionManager(context: Context) {
         private const val KEY_SEARCH_HISTORY = "key_search_history"
         private const val MAX_SEARCH_HISTORY = 12
 
+        // Account isolation & cloud playlist linkage persistence
+        private const val KEY_LAST_ACCOUNT_USER_ID = "key_last_account_user_id"
+        private const val KEY_SYNCED_PLAYLIST_MAP_JSON = "key_synced_playlist_map_json"
+        private const val KEY_ACCOUNT_OWNED_PLAYLIST_IDS = "key_account_owned_playlist_ids"
+
         val DEFAULT_BASE_URL: String
             get() = com.musicplayer.android.core.network.ServerConfig.DEFAULT_BASE_URL
 
@@ -197,52 +206,91 @@ class SessionManager(context: Context) {
             )
         }
 
-        private fun createPrefs(ctx: Context): Pair<SharedPreferences, Boolean> {
+        internal fun isPermanentKeystoreCorruption(error: Throwable): Boolean {
+            return generateSequence(error) { it.cause }.any { cause ->
+                val className = cause.javaClass.name
+                val msg = cause.message.orEmpty().lowercase()
+                className == "javax.crypto.AEADBadTagException" ||
+                    className == "javax.crypto.BadPaddingException" ||
+                    className == "java.security.InvalidKeyException" ||
+                    className == "android.security.keystore.KeyPermanentlyInvalidatedException" ||
+                    className.contains("InvalidProtocolBufferException") ||
+                    msg.contains("signature/mac verification failed") ||
+                    msg.contains("key permanently invalidated") ||
+                    msg.contains("corrupted")
+            }
+        }
+
+        internal fun openEncryptedPrefsSafely(
+            openEncrypted: () -> SharedPreferences,
+            deleteEncryptedStore: () -> Unit,
+            fallbackPlainPrefs: () -> SharedPreferences
+        ): Pair<SharedPreferences, Boolean> {
             return try {
-                val securePrefs = createEncryptedPrefs(ctx)
-
-                // One-time automatic migration: transfer JWT, username, email, server URL, and settings
-                val oldPrefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val allOld = oldPrefs.all
-                if (allOld.isNotEmpty()) {
-                    val editor = securePrefs.edit()
-                    allOld.forEach { (k, v) ->
-                        if (!securePrefs.contains(k)) {
-                            when (v) {
-                                is String -> editor.putString(k, v)
-                                is Boolean -> editor.putBoolean(k, v)
-                                is Int -> editor.putInt(k, v)
-                                is Long -> editor.putLong(k, v)
-                                is Float -> editor.putFloat(k, v)
-                            }
-                        }
-                    }
-                    editor.apply()
-                    oldPrefs.edit().clear().apply()
-                }
-
-                Pair(securePrefs, true)
+                openEncrypted() to true
             } catch (e: Exception) {
-                Log.e(TAG, "Keystore/EncryptedSharedPreferences corrupted, attempting reset: ${e.message}", e)
-                // Attempt single recovery by wiping corrupted encrypted prefs file and recreating
-                try {
+                if (isPermanentKeystoreCorruption(e)) {
+                    try {
+                        deleteEncryptedStore()
+                        openEncrypted() to true
+                    } catch (_: Exception) {
+                        fallbackPlainPrefs() to false
+                    }
+                } else {
+                    // Transient Keystore failure: preserve encrypted prefs on disk and block plaintext writes
+                    fallbackPlainPrefs() to false
+                }
+            }
+        }
+
+        private fun createPrefs(ctx: Context): Pair<SharedPreferences, Boolean> {
+            val result = openEncryptedPrefsSafely(
+                openEncrypted = { createEncryptedPrefs(ctx) },
+                deleteEncryptedStore = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                         ctx.deleteSharedPreferences(SECURE_PREFS_NAME)
                     } else {
                         ctx.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
                     }
-                    val recreated = createEncryptedPrefs(ctx)
-                    return Pair(recreated, true)
-                } catch (retryErr: Exception) {
-                    Log.e(TAG, "EncryptedSharedPreferences recovery failed: ${retryErr.message}", retryErr)
+                },
+                fallbackPlainPrefs = {
+                    ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 }
-                // Fallback to standard SharedPreferences for non-sensitive preferences only; token won't be stored in plaintext
-                Pair(ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), false)
+            )
+            if (result.second) {
+                try {
+                    val securePrefs = result.first
+                    val oldPrefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    val allOld = oldPrefs.all
+                    if (allOld.isNotEmpty()) {
+                        val editor = securePrefs.edit()
+                        allOld.forEach { (k, v) ->
+                            if (!securePrefs.contains(k)) {
+                                when (v) {
+                                    is String -> editor.putString(k, v)
+                                    is Boolean -> editor.putBoolean(k, v)
+                                    is Int -> editor.putInt(k, v)
+                                    is Long -> editor.putLong(k, v)
+                                    is Float -> editor.putFloat(k, v)
+                                }
+                            }
+                        }
+                        editor.apply()
+                        oldPrefs.edit().clear().apply()
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Legacy session migration skipped: ${e.message}")
+                }
+            } else {
+                Log.e(TAG, "EncryptedSharedPreferences unavailable (transient Keystore error or unsupported); tokens will not be stored in plaintext.")
             }
+            return result
         }
     }
 
     fun isStorageEncrypted(): Boolean = isEncrypted
+
+    fun getSessionEpoch(): Long = sessionEpoch.get()
 
     fun saveSession(
         token: String,
@@ -255,34 +303,63 @@ class SessionManager(context: Context) {
             Log.e(TAG, "Cannot save auth token: Hardware encryption is unavailable.")
             return
         }
-        cachedToken = token
-        if (!refreshToken.isNullOrBlank()) {
-            cachedRefreshToken = refreshToken
-        }
-        prefs.edit().apply {
-            putString(KEY_AUTH_TOKEN, token)
-            if (!refreshToken.isNullOrBlank()) {
-                putString(KEY_REFRESH_TOKEN, refreshToken)
+        synchronized(sessionStateLock) {
+            sessionEpoch.incrementAndGet()
+            cachedToken = token
+            cachedRefreshToken = refreshToken?.takeIf { it.isNotBlank() }
+            prefs.edit().apply {
+                putString(KEY_AUTH_TOKEN, token)
+                if (!refreshToken.isNullOrBlank()) {
+                    putString(KEY_REFRESH_TOKEN, refreshToken)
+                } else {
+                    remove(KEY_REFRESH_TOKEN)
+                }
+                if (userId != null) putInt(KEY_USER_ID, userId) else remove(KEY_USER_ID)
+                putString(KEY_USERNAME, username)
+                putString(KEY_EMAIL, email)
+                apply()
             }
-            if (userId != null) putInt(KEY_USER_ID, userId) else remove(KEY_USER_ID)
-            putString(KEY_USERNAME, username)
-            putString(KEY_EMAIL, email)
-            apply()
         }
     }
 
     fun updateTokens(accessToken: String, refreshToken: String? = null) {
         if (!isEncrypted) return
-        cachedToken = accessToken
-        if (!refreshToken.isNullOrBlank()) {
-            cachedRefreshToken = refreshToken
-        }
-        prefs.edit().apply {
-            putString(KEY_AUTH_TOKEN, accessToken)
+        synchronized(sessionStateLock) {
+            cachedToken = accessToken
             if (!refreshToken.isNullOrBlank()) {
-                putString(KEY_REFRESH_TOKEN, refreshToken)
+                cachedRefreshToken = refreshToken
             }
-            apply()
+            prefs.edit().apply {
+                putString(KEY_AUTH_TOKEN, accessToken)
+                if (!refreshToken.isNullOrBlank()) {
+                    putString(KEY_REFRESH_TOKEN, refreshToken)
+                }
+                apply()
+            }
+        }
+    }
+
+    fun updateTokensIfEpochMatches(
+        expectedEpoch: Long,
+        accessToken: String,
+        refreshToken: String? = null
+    ): Boolean {
+        synchronized(sessionStateLock) {
+            if (!isEncrypted || sessionEpoch.get() != expectedEpoch || cachedToken.isNullOrBlank()) {
+                return false
+            }
+            cachedToken = accessToken
+            if (!refreshToken.isNullOrBlank()) {
+                cachedRefreshToken = refreshToken
+            }
+            prefs.edit().apply {
+                putString(KEY_AUTH_TOKEN, accessToken)
+                if (!refreshToken.isNullOrBlank()) {
+                    putString(KEY_REFRESH_TOKEN, refreshToken)
+                }
+                apply()
+            }
+            return true
         }
     }
 
@@ -313,19 +390,11 @@ class SessionManager(context: Context) {
     }
 
     fun clearSession() {
-        cachedToken = null
-        cachedRefreshToken = null
-        prefs.edit().apply {
-            remove(KEY_AUTH_TOKEN)
-            remove(KEY_REFRESH_TOKEN)
-            remove(KEY_USER_ID)
-            remove(KEY_USERNAME)
-            remove(KEY_EMAIL)
-            apply()
-        }
-        // Only wipe legacy auth keys if fallback prefs are used — never wipe appPrefs (queues, EQ, history)
-        if (!isEncrypted) {
-            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
+        synchronized(sessionStateLock) {
+            sessionEpoch.incrementAndGet()
+            cachedToken = null
+            cachedRefreshToken = null
+            prefs.edit().apply {
                 remove(KEY_AUTH_TOKEN)
                 remove(KEY_REFRESH_TOKEN)
                 remove(KEY_USER_ID)
@@ -333,7 +402,114 @@ class SessionManager(context: Context) {
                 remove(KEY_EMAIL)
                 apply()
             }
+            // Only wipe legacy auth keys if fallback prefs are used — never wipe appPrefs (queues, EQ, history)
+            if (!isEncrypted) {
+                appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
+                    remove(KEY_AUTH_TOKEN)
+                    remove(KEY_REFRESH_TOKEN)
+                    remove(KEY_USER_ID)
+                    remove(KEY_USERNAME)
+                    remove(KEY_EMAIL)
+                    apply()
+                }
+            }
         }
+    }
+
+    fun clearPlaybackSession() {
+        appPrefs.edit().apply {
+            remove(KEY_LAST_TRACK_ID)
+            remove(KEY_LAST_POSITION_MS)
+            remove(KEY_LAST_QUEUE_JSON)
+            remove(KEY_LAST_QUEUE_INDEX)
+            remove("last_track_title")
+            remove("last_track_artist")
+            remove("last_track_url")
+            remove("last_track_artwork")
+            remove("last_track_duration")
+            remove("last_track_is_local")
+            remove("last_track_is_live")
+            apply()
+        }
+    }
+
+    fun getLastAccountUserId(): Int? {
+        return if (appPrefs.contains(KEY_LAST_ACCOUNT_USER_ID)) {
+            appPrefs.getInt(KEY_LAST_ACCOUNT_USER_ID, -1).takeIf { it > 0 }
+        } else {
+            null
+        }
+    }
+
+    fun saveLastAccountUserId(userId: Int?) {
+        appPrefs.edit().apply {
+            if (userId != null && userId > 0) {
+                putInt(KEY_LAST_ACCOUNT_USER_ID, userId)
+            } else {
+                remove(KEY_LAST_ACCOUNT_USER_ID)
+            }
+            apply()
+        }
+    }
+
+    fun getSyncedPlaylistMapping(): Map<Long, Int> {
+        val raw = appPrefs.getString(KEY_SYNCED_PLAYLIST_MAP_JSON, null) ?: return emptyMap()
+        return try {
+            val obj = JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val localId = key.toLongOrNull() ?: continue
+                    val remoteId = obj.optInt(key, -1)
+                    if (remoteId > 0) {
+                        put(localId, remoteId)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun saveSyncedPlaylistMapping(mapping: Map<Long, Int>) {
+        val obj = JSONObject()
+        mapping.forEach { (localId, remoteId) ->
+            if (localId > 0L && remoteId > 0) {
+                obj.put(localId.toString(), remoteId)
+            }
+        }
+        appPrefs.edit().putString(KEY_SYNCED_PLAYLIST_MAP_JSON, obj.toString()).apply()
+    }
+
+    fun getAccountOwnedPlaylistIds(): Set<Long> {
+        val raw = appPrefs.getString(KEY_ACCOUNT_OWNED_PLAYLIST_IDS, null) ?: return emptySet()
+        return try {
+            val arr = JSONArray(raw)
+            buildSet {
+                for (i in 0 until arr.length()) {
+                    val id = arr.optLong(i, -1L)
+                    if (id > 0L) add(id)
+                }
+            }
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    fun addAccountOwnedPlaylistId(localId: Long) {
+        if (localId <= 0L) return
+        val updated = getAccountOwnedPlaylistIds().toMutableSet().apply { add(localId) }
+        val arr = JSONArray()
+        updated.forEach { arr.put(it) }
+        appPrefs.edit().putString(KEY_ACCOUNT_OWNED_PLAYLIST_IDS, arr.toString()).apply()
+    }
+
+    fun clearAccountOwnedPlaylistTracking() {
+        appPrefs.edit()
+            .remove(KEY_SYNCED_PLAYLIST_MAP_JSON)
+            .remove(KEY_ACCOUNT_OWNED_PLAYLIST_IDS)
+            .apply()
     }
 
     // Server Configuration (fixed single backend server)

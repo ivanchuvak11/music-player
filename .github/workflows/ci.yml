@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore backend
+        run: dotnet restore backend/MusicPlayer.Api/MusicPlayer.Api.csproj
+
+      - name: Build backend (warnings as errors)
+        run: dotnet build backend/MusicPlayer.Api/MusicPlayer.Api.csproj --no-incremental -warnaserror
+
+      - name: Check NuGet vulnerabilities
+        run: |
+          VULN=$(dotnet list backend/MusicPlayer.Api/MusicPlayer.Api.csproj package --include-transitive --vulnerable)
+          echo "$VULN"
+          if echo "$VULN" | grep -q "has the following vulnerable packages"; then
+            exit 1
+          fi
+
+      - name: Run deterministic backend tests
+        run: dotnet test backend/MusicPlayer.Api.Tests/MusicPlayer.Api.Tests.csproj --filter "FullyQualifiedName!~IntegrationTests&FullyQualifiedName!~CoverServiceTests"
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x android/gradlew
+
+      - name: Run offline Android unit tests
+        run: ./android/gradlew -p android testDebugUnitTest -PofflineTests=true

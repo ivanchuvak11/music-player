@@ -19,6 +19,8 @@ class NewPipeDownloader(
 ) : Downloader() {
 
     companion object {
+        private const val MAX_RESPONSE_BODY_BYTES = 10L * 1024L * 1024L
+
         /**
          * Shared OkHttpClient with connection pooling (up to 8 idle connections kept alive for 5 minutes).
          * Eliminates repetitive TLS handshakes and drastically speeds up search and stream extraction.
@@ -71,7 +73,12 @@ class NewPipeDownloader(
 
         val okCall = client.newCall(reqBuilder.build())
         return okCall.execute().use { okResponse ->
-            val responseBodyString = okResponse.body?.string().orEmpty()
+            val responseBodyString = okResponse.body?.let { respBody ->
+                com.musicplayer.android.core.network.BoundedHttpReader
+                    .readBytesLimited(respBody, MAX_RESPONSE_BODY_BYTES)
+                    ?.toString(Charsets.UTF_8)
+                    .orEmpty()
+            }.orEmpty()
             val responseHeaders = okResponse.headers.toMultimap()
 
             Response(

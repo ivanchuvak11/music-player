@@ -67,10 +67,16 @@ public class CoverService
             if (iTunesResult is not null)
                 return iTunesResult;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to fetch album cover from iTunes for '{SearchTerm}'.", searchTerm);
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         // 2. Fallback to Deezer API
         try
@@ -78,6 +84,10 @@ public class CoverService
             var deezerResult = await FetchFromDeezerAsync(searchTerm, cancellationToken);
             if (deezerResult is not null)
                 return deezerResult;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

@@ -3,6 +3,7 @@ package com.musicplayer.android.ui.widget
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -36,16 +37,21 @@ import com.musicplayer.android.core.audio.PlaybackState
 import com.musicplayer.android.core.audio.TrackDownloadManager
 import com.musicplayer.android.core.database.AppDatabase
 import com.musicplayer.android.core.database.FavoriteTrackEntity
+import com.musicplayer.android.core.network.BoundedHttpReader
 import com.musicplayer.android.core.network.NetworkClient
 import com.musicplayer.android.ui.theme.AppAppearanceStore
 import com.musicplayer.android.ui.theme.LIGHT_MODE_LUMINANCE_THRESHOLD
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
 
 /**
@@ -63,8 +69,18 @@ class MusicWidgetCardProvider : MusicWidgetProvider() {
 }
 
 /**
+ * Internal non-exported receiver handling widget control actions so external apps
+ * cannot spoof playback or favorite toggle broadcasts via the exported AppWidgetProvider.
+ */
+class MusicWidgetActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        MusicWidgetProvider.handleInternalAction(context, intent.action)
+    }
+}
+
+/**
  * Base Home Screen Music Widget provider (defaults to 4x1 Bar layout).
- * Shared like/legacy broadcast actions route to this receiver; playback buttons
+ * Shared like/legacy broadcast actions route through [MusicWidgetActionReceiver]; playback buttons
  * launch [MusicPlayerService] directly via [PendingIntent.getForegroundService]
  * so cold-start control works reliably on Android 12–14 / MIUI.
  */
@@ -123,96 +139,6 @@ open class MusicWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        when (intent.action) {
-            ACTION_PLAY_PAUSE -> sendServiceAction(context, MusicPlayerService.ACTION_WIDGET_PLAY_PAUSE)
-            ACTION_NEXT -> sendServiceAction(context, MusicPlayerService.ACTION_WIDGET_NEXT)
-            ACTION_PREV -> sendServiceAction(context, MusicPlayerService.ACTION_WIDGET_PREV)
-            ACTION_TOGGLE_SHUFFLE -> sendServiceAction(context, MusicPlayerService.ACTION_WIDGET_SHUFFLE)
-            ACTION_TOGGLE_REPEAT -> sendServiceAction(context, MusicPlayerService.ACTION_WIDGET_REPEAT)
-            ACTION_TOGGLE_LIKE -> handleToggleLike(context)
-        }
-    }
-
-    private fun handleToggleLike(context: Context) {
-        val pendingResult = goAsync()
-        val appCtx = context.applicationContext
-        val sp = appCtx.getSharedPreferences(PREFS_WIDGET, Context.MODE_PRIVATE)
-        val trackId = sp.getString(KEY_TRACK_ID, null)
-        if (trackId.isNullOrBlank()) {
-            pendingResult.finish()
-            return
-        }
-        val title = sp.getString(KEY_TITLE, "") ?: ""
-        val artist = sp.getString(KEY_ARTIST, "") ?: ""
-        val artwork = sp.getString(KEY_ARTWORK, null)
-        val audioUrl = sp.getString(KEY_AUDIO_URL, "") ?: ""
-
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val dao = AppDatabase.getDatabase(appCtx).favoriteTrackDao()
-                val exists = dao.isFavorite(trackId).first()
-                val nowFav = if (exists) {
-                    dao.deleteFavorite(trackId)
-                    false
-                } else {
-                    dao.insertFavorite(
-                        FavoriteTrackEntity(
-                            id = trackId,
-                            title = title,
-                            artist = artist,
-                            audioUrl = audioUrl,
-                            artworkUrl = artwork,
-                            durationMs = 0L
-                        )
-                    )
-                    true
-                }
-                val latest = readSnapshot(appCtx)
-                if (latest.trackId == trackId) {
-                    sp.edit().putBoolean(KEY_FAVORITE, nowFav).apply()
-                    updateAllPlacedWidgets(appCtx)
-                }
-            } catch (_: Throwable) {
-                // Non-fatal
-            } finally {
-                pendingResult.finish()
-            }
-        }
-    }
-
-    private fun sendServiceAction(context: Context, serviceAction: String) {
-        val active = MusicPlayerService.activeInstance
-        if (active != null) {
-            active.handleWidgetAction(serviceAction)
-            return
-        }
-        val svc = Intent(context, MusicPlayerService::class.java).apply { action = serviceAction }
-        try {
-            androidx.core.content.ContextCompat.startForegroundService(context, svc)
-            return
-        } catch (_: Throwable) {
-            try {
-                context.startService(svc)
-                return
-            } catch (_: Throwable) {
-                // Fall back to media key event
-            }
-        }
-        val keyCode = when (serviceAction) {
-            MusicPlayerService.ACTION_WIDGET_PLAY_PAUSE -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
-            MusicPlayerService.ACTION_WIDGET_NEXT -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
-            MusicPlayerService.ACTION_WIDGET_PREV -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
-            else -> null
-        }
-        if (keyCode != null) {
-            try {
-                val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
-                am?.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode))
-                am?.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode))
-            } catch (_: Throwable) {
-                // Non-fatal
-            }
-        }
     }
 
     private data class WidgetSnapshot(
@@ -248,7 +174,97 @@ open class MusicWidgetProvider : AppWidgetProvider() {
 
         private const val ARTWORK_PX = 192
         private const val ARTWORK_RADIUS_PX = 28f
+        private const val MAX_WIDGET_ARTWORK_BYTES = 5L * 1024L * 1024L // 5 MB
         private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+        internal fun handleInternalAction(context: Context, action: String?) {
+            when (action) {
+                ACTION_PLAY_PAUSE -> sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_PLAY_PAUSE)
+                ACTION_NEXT -> sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_NEXT)
+                ACTION_PREV -> sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_PREV)
+                ACTION_TOGGLE_SHUFFLE -> sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_SHUFFLE)
+                ACTION_TOGGLE_REPEAT -> sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_REPEAT)
+                ACTION_TOGGLE_LIKE -> handleToggleLikeInternal(context)
+            }
+        }
+
+        private fun handleToggleLikeInternal(context: Context) {
+            val appCtx = context.applicationContext
+            val sp = appCtx.getSharedPreferences(PREFS_WIDGET, Context.MODE_PRIVATE)
+            val trackId = sp.getString(KEY_TRACK_ID, null) ?: return
+            if (trackId.isBlank()) return
+            val title = sp.getString(KEY_TITLE, "") ?: ""
+            val artist = sp.getString(KEY_ARTIST, "") ?: ""
+            val artwork = sp.getString(KEY_ARTWORK, null)
+            val audioUrl = sp.getString(KEY_AUDIO_URL, "") ?: ""
+
+            widgetArtworkScope.launch {
+                try {
+                    val dao = AppDatabase.getDatabase(appCtx).favoriteTrackDao()
+                    val exists = dao.isFavorite(trackId).first()
+                    val nowFav = if (exists) {
+                        dao.deleteFavorite(trackId)
+                        false
+                    } else {
+                        dao.insertFavorite(
+                            FavoriteTrackEntity(
+                                id = trackId,
+                                title = title,
+                                artist = artist,
+                                audioUrl = audioUrl,
+                                artworkUrl = artwork,
+                                durationMs = 0L
+                            )
+                        )
+                        true
+                    }
+                    val latest = readSnapshot(appCtx)
+                    if (latest.trackId == trackId) {
+                        sp.edit().putBoolean(KEY_FAVORITE, nowFav).apply()
+                        updateAllPlacedWidgets(appCtx)
+                    }
+                } catch (_: Throwable) {
+                    // Non-fatal
+                }
+            }
+        }
+
+        private fun sendServiceActionInternal(context: Context, serviceAction: String) {
+            val active = MusicPlayerService.activeInstance
+            if (active != null) {
+                active.handleWidgetAction(serviceAction)
+                return
+            }
+            val svc = Intent(context, MusicPlayerService::class.java)
+                .setAction(serviceAction)
+                .putExtra(MusicPlayerService.EXTRA_INTERNAL_TOKEN, MusicPlayerService.internalActionToken)
+            try {
+                androidx.core.content.ContextCompat.startForegroundService(context, svc)
+                return
+            } catch (_: Throwable) {
+                try {
+                    context.startService(svc)
+                    return
+                } catch (_: Throwable) {
+                    // Fall back to media key event
+                }
+            }
+            val keyCode = when (serviceAction) {
+                MusicPlayerService.ACTION_WIDGET_PLAY_PAUSE -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                MusicPlayerService.ACTION_WIDGET_NEXT -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+                MusicPlayerService.ACTION_WIDGET_PREV -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                else -> null
+            }
+            if (keyCode != null) {
+                try {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                    am?.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode))
+                    am?.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode))
+                } catch (_: Throwable) {
+                    // Non-fatal
+                }
+            }
+        }
 
         const val ACTION_PLAY_PAUSE = "com.musicplayer.android.widget.PLAY_PAUSE"
         const val ACTION_NEXT = "com.musicplayer.android.widget.NEXT"
@@ -274,6 +290,9 @@ open class MusicWidgetProvider : AppWidgetProvider() {
 
         @Volatile
         private var lastFailedArtworkTimeMs: Long = 0L
+
+        private val widgetArtworkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val artworkLoadJobRef = AtomicReference<Job?>(null)
 
         @Volatile
         private var inFlightArtworkKey: String? = null
@@ -313,6 +332,20 @@ open class MusicWidgetProvider : AppWidgetProvider() {
                     .putBoolean(KEY_SHUFFLE, isShuffle)
                     .putInt(KEY_REPEAT, repeatMode)
                     .apply()
+                updateAllPlacedWidgets(appCtx)
+            }
+        }
+
+        fun clearWidgetState(context: Context) {
+            runCatching {
+                val appCtx = context.applicationContext
+                appCtx.getSharedPreferences(PREFS_WIDGET, Context.MODE_PRIVATE).edit().clear().apply()
+                cachedArtworkKey = null
+                cachedArtworkBitmap = null
+                lastFailedArtworkKey = null
+                lastFailedArtworkTimeMs = 0L
+                inFlightArtworkKey = null
+                artworkLoadJobRef.getAndSet(null)?.cancel()
                 updateAllPlacedWidgets(appCtx)
             }
         }
@@ -420,7 +453,7 @@ open class MusicWidgetProvider : AppWidgetProvider() {
 
             if (shouldAttemptLoad) {
                 inFlightArtworkKey = cacheKey
-                CoroutineScope(Dispatchers.IO).launch {
+                val newJob = widgetArtworkScope.launch {
                     try {
                         val loaded = withTimeoutOrNull(6_500L) {
                             loadArtworkBitmap(
@@ -432,6 +465,7 @@ open class MusicWidgetProvider : AppWidgetProvider() {
                                 audioUrl = snapshot.audioUrl
                             )
                         }
+                        if (!isActive) return@launch
                         if (loaded != null) {
                             cachedArtworkKey = cacheKey
                             cachedArtworkBitmap = loaded
@@ -452,6 +486,7 @@ open class MusicWidgetProvider : AppWidgetProvider() {
                         onAsyncFinished?.invoke()
                     }
                 }
+                artworkLoadJobRef.getAndSet(newJob)?.cancel()
                 return true
             }
             return false
@@ -620,15 +655,7 @@ open class MusicWidgetProvider : AppWidgetProvider() {
         }
 
         private fun computeInSampleSize(outW: Int, outH: Int, reqPx: Int): Int {
-            var inSample = 1
-            if (outH > reqPx || outW > reqPx) {
-                val halfH = outH / 2
-                val halfW = outW / 2
-                while ((halfH / inSample) >= reqPx && (halfW / inSample) >= reqPx) {
-                    inSample *= 2
-                }
-            }
-            return inSample
+            return com.musicplayer.android.core.audio.AudioArtworkFetcher.computeInSampleSize(outW, outH, reqPx)
         }
 
         private fun decodeSampledFile(path: String, reqPx: Int = 256): Bitmap? {
@@ -677,9 +704,10 @@ open class MusicWidgetProvider : AppWidgetProvider() {
             }
             if (uriStr.contains("albumart")) {
                 try {
-                    val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream)
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BoundedHttpReader.readBytesLimited(stream, MAX_WIDGET_ARTWORK_BYTES)
                     }
+                    val decoded = bytes?.let { decodeSampledBytes(it) }
                     if (isRealArtworkBitmap(decoded)) return decoded
                 } catch (_: Throwable) {
                 }
@@ -744,7 +772,8 @@ open class MusicWidgetProvider : AppWidgetProvider() {
                         .build()
                     client.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@use
-                        val bytes = resp.body?.bytes() ?: return@use
+                        val body = resp.body ?: return@use
+                        val bytes = BoundedHttpReader.readBytesLimited(body, MAX_WIDGET_ARTWORK_BYTES) ?: return@use
                         if (bytes.size <= 500) return@use
                         val decoded = decodeSampledBytes(bytes)
                         if (isRealArtworkBitmap(decoded)) return decoded
@@ -922,17 +951,21 @@ open class MusicWidgetProvider : AppWidgetProvider() {
         }
 
         private fun servicePendingIntent(context: Context, serviceAction: String, reqCode: Int): PendingIntent {
-            val intent = Intent(context, MusicPlayerService::class.java).setAction(serviceAction)
-            return PendingIntent.getForegroundService(
-                context,
-                reqCode,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+            val mappedBroadcastAction = when (serviceAction) {
+                MusicPlayerService.ACTION_WIDGET_PLAY_PAUSE -> ACTION_PLAY_PAUSE
+                MusicPlayerService.ACTION_WIDGET_NEXT -> ACTION_NEXT
+                MusicPlayerService.ACTION_WIDGET_PREV -> ACTION_PREV
+                MusicPlayerService.ACTION_WIDGET_SHUFFLE -> ACTION_TOGGLE_SHUFFLE
+                MusicPlayerService.ACTION_WIDGET_REPEAT -> ACTION_TOGGLE_REPEAT
+                else -> return broadcastPending(context, serviceAction, reqCode)
+            }
+            return broadcastPending(context, mappedBroadcastAction, reqCode)
         }
 
         private fun broadcastPending(context: Context, action: String, reqCode: Int): PendingIntent {
-            val intent = Intent(context, MusicWidgetProvider::class.java).setAction(action)
+            val intent = Intent(context, MusicWidgetActionReceiver::class.java)
+                .setPackage(context.packageName)
+                .setAction(action)
             return PendingIntent.getBroadcast(
                 context,
                 reqCode,

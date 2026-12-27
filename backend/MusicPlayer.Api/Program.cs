@@ -2,6 +2,7 @@ using System.Text;
 using System.Security.Claims;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -39,14 +40,17 @@ builder.Services.AddCors(options =>
     });
 });
 
-var jwtKey = builder.Configuration["Jwt:Key"]
-    ?? throw new InvalidOperationException("JWT Key is not configured.");
+var jwtKey = builder.Configuration["Jwt:Key"];
+StartupSecurity.ValidateJwtKey(jwtKey, builder.Environment);
 
 var jwtIssuer = builder.Configuration["Jwt:Issuer"]
     ?? throw new InvalidOperationException("JWT Issuer is not configured.");
 
 var jwtAudience = builder.Configuration["Jwt:Audience"]
     ?? throw new InvalidOperationException("JWT Audience is not configured.");
+
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    StartupSecurity.ConfigureForwardedHeaders(options, builder.Configuration));
 
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -62,7 +66,7 @@ builder.Services
             ValidIssuer = jwtIssuer,
             ValidAudience = jwtAudience,
             IssuerSigningKey = new SymmetricSecurityKey(
-                Encoding.UTF8.GetBytes(jwtKey)),
+                Encoding.UTF8.GetBytes(jwtKey!)),
 
             ClockSkew = TimeSpan.Zero
         };
@@ -117,29 +121,67 @@ builder.Services.AddHttpClient<CoverService>(client =>
 });
 
 var redisConn = builder.Configuration.GetConnectionString("Redis") ?? "localhost:6379";
-var redisHost = redisConn.Split(':')[0];
-var redisPort = redisConn.Contains(':') && int.TryParse(redisConn.Split(':')[1], out var p) ? p : 6379;
+var useRedisCache = false;
+var normalizedRedisConfig = redisConn;
 
-bool isRedisAvailable = false;
-try
+if (Uri.TryCreate(redisConn, UriKind.Absolute, out var redisUri) &&
+    (redisUri.Scheme.Equals("redis", StringComparison.OrdinalIgnoreCase) ||
+     redisUri.Scheme.Equals("rediss", StringComparison.OrdinalIgnoreCase)))
 {
-    using var tcp = new System.Net.Sockets.TcpClient();
-    var connectTask = tcp.ConnectAsync(redisHost, redisPort);
-    if (connectTask.Wait(TimeSpan.FromMilliseconds(300)))
+    var hostPort = redisUri.IsDefaultPort ? $"{redisUri.Host}:6379" : $"{redisUri.Host}:{redisUri.Port}";
+    var sslPart = redisUri.Scheme.Equals("rediss", StringComparison.OrdinalIgnoreCase) ? ",ssl=true" : "";
+    var passwordPart = string.Empty;
+    if (!string.IsNullOrEmpty(redisUri.UserInfo))
     {
-        isRedisAvailable = tcp.Connected;
+        var colonIdx = redisUri.UserInfo.IndexOf(':');
+        var rawPass = colonIdx >= 0 ? redisUri.UserInfo[(colonIdx + 1)..] : redisUri.UserInfo;
+        if (!string.IsNullOrEmpty(rawPass))
+        {
+            passwordPart = $",password={Uri.UnescapeDataString(rawPass)}";
+        }
+    }
+    normalizedRedisConfig = $"{hostPort}{passwordPart}{sslPart},abortConnect=false";
+}
+else if (!redisConn.Contains("abortConnect", StringComparison.OrdinalIgnoreCase))
+{
+    normalizedRedisConfig = $"{redisConn},abortConnect=false";
+}
+
+if (!builder.Environment.IsDevelopment())
+{
+    useRedisCache = !string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("Redis"));
+}
+else
+{
+    try
+    {
+        var parsedHostPort = normalizedRedisConfig.Split(',')[0].Trim();
+        var hostPart = parsedHostPort;
+        var portPart = 6379;
+        var lastColon = parsedHostPort.LastIndexOf(':');
+        if (lastColon > 0 && int.TryParse(parsedHostPort[(lastColon + 1)..], out var parsedPort))
+        {
+            hostPart = parsedHostPort[..lastColon].Trim('[', ']');
+            portPart = parsedPort;
+        }
+        using var tcp = new System.Net.Sockets.TcpClient();
+        var connectTask = tcp.ConnectAsync(hostPart, portPart);
+        if (connectTask.Wait(TimeSpan.FromMilliseconds(300)))
+        {
+            useRedisCache = tcp.Connected;
+        }
+    }
+    catch
+    {
+        useRedisCache = false;
     }
 }
-catch
-{
-    isRedisAvailable = false;
-}
 
-if (isRedisAvailable)
+if (useRedisCache)
 {
     builder.Services.AddStackExchangeRedisCache(options =>
     {
-        options.Configuration = redisConn;
+        options.Configuration = normalizedRedisConfig;
         options.InstanceName = "MusicPlayer:";
     });
 }
@@ -153,12 +195,36 @@ builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
 
+    options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 300,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+
     options.AddPolicy("auth", context =>
         RateLimitPartition.GetFixedWindowLimiter(
             context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
             _ => new FixedWindowRateLimiterOptions
             {
                 PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+
+    options.AddPolicy("search", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.User.FindFirstValue(ClaimTypes.NameIdentifier) ??
+            context.Connection.RemoteIpAddress?.ToString() ??
+            "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 60,
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0,
                 AutoReplenishment = true
@@ -176,6 +242,19 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0,
                 AutoReplenishment = true
             }));
+
+    options.AddPolicy("covers", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.User.FindFirstValue(ClaimTypes.NameIdentifier) ??
+            context.Connection.RemoteIpAddress?.ToString() ??
+            "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 60,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
 });
 
 builder.Services.AddScoped<JwtService>();
@@ -184,15 +263,17 @@ builder.Services.AddSingleton<SoundCloudTokenProvider>();
 
 var app = builder.Build();
 
+app.UseForwardedHeaders();
 app.UseExceptionHandler();
 
-if (app.Environment.IsDevelopment())
+var autoMigrate = builder.Configuration.GetValue("Database:AutoMigrate", true);
+if (autoMigrate)
 {
     try
     {
         using var scope = app.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        if (await db.Database.CanConnectAsync())
+        if (db.Database.IsRelational() && await db.Database.CanConnectAsync())
         {
             await db.Database.MigrateAsync();
         }
@@ -200,10 +281,11 @@ if (app.Environment.IsDevelopment())
     catch (Exception ex)
     {
         var logger = app.Services.GetRequiredService<ILogger<Program>>();
-        logger.LogWarning(ex, "Automatic database migration skipped or failed.");
+        logger.LogError(ex, "Automatic database migration failed.");
     }
 }
-else
+
+if (builder.Configuration.GetValue("HttpsRedirection:Enabled", false))
 {
     app.UseHttpsRedirection();
 }
@@ -213,31 +295,11 @@ app.UseAuthentication();
 app.UseRateLimiter();
 app.UseAuthorization();
 
-using (var scope = app.Services.CreateScope())
+if (app.Environment.IsDevelopment())
 {
+    using var scope = app.Services.CreateScope();
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    try
-    {
-        db.Database.EnsureCreated();
-        // Seed demo user if not present
-        if (!db.Users.Any(u => u.Email == "ivan@example.com"))
-        {
-            var hasher = new Microsoft.AspNetCore.Identity.PasswordHasher<MusicPlayer.Api.Models.User>();
-            var demoUser = new MusicPlayer.Api.Models.User
-            {
-                Username = "ivan",
-                Email = "ivan@example.com",
-                CreatedAt = DateTime.UtcNow
-            };
-            demoUser.PasswordHash = hasher.HashPassword(demoUser, "Test12345");
-            db.Users.Add(demoUser);
-            db.SaveChanges();
-        }
-    }
-    catch (Exception ex)
-    {
-        app.Logger.LogWarning(ex, "Database auto-creation or seeding skipped: {Message}", ex.Message);
-    }
+    StartupSecurity.SeedDemoUserIfDevelopment(db, app.Environment, app.Logger);
 }
 
 app.MapControllers();

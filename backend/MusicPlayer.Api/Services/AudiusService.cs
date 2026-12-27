@@ -39,17 +39,7 @@ public class AudiusService
         return await _cache.GetOrCreateAsync(
             cacheKey,
             TimeSpan.FromMinutes(5),
-            async () =>
-            {
-                try
-                {
-                    return await FetchSearchAsync(query, limit, cancellationToken);
-                }
-                catch (Exception)
-                {
-                    return new List<AudiusTrackDto>();
-                }
-            },
+            () => FetchSearchAsync(query, limit, cancellationToken),
             cancellationToken);
     }
 
@@ -169,7 +159,7 @@ public class AudiusService
         if (!document.RootElement.TryGetProperty("data", out var data))
             return result;
 
-        foreach (var track in data.EnumerateArray())
+        foreach (var track in data.EnumerateArray().Take(limit))
         {
             result.Add(ParseTrack(track));
         }

@@ -17,7 +17,9 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
 import kotlin.coroutines.coroutineContext
 
 data class AppReleaseInfo(
@@ -41,6 +43,8 @@ object AppUpdateManager {
     private const val KEY_PENDING_INSTALL_AT_MS = "pending_install_at_ms"
     private const val PENDING_INSTALL_TTL_MS = 30L * 60L * 1000L
     private const val CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    private const val MAX_UPDATE_JSON_BYTES = 2L * 1024L * 1024L
+    private const val MAX_APK_BYTES = 200L * 1024L * 1024L
     const val GITHUB_RELEASES_API = "https://api.github.com/repos/ivanchuvak11/music-player-android/releases/latest"
 
     val CURRENT_CHANGELOG_ITEMS: List<String> = listOf(
@@ -164,39 +168,49 @@ object AppUpdateManager {
 
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext null
-                    val body = resp.body?.string() ?: return@withContext null
-                    // Record check timestamp only after a successful GitHub response
-                    prefs.edit().putLong(KEY_LAST_CHECK_MS, now).apply()
+                    val bodyBytes = resp.body?.let { body ->
+                        BoundedHttpReader.readBytesLimited(body, MAX_UPDATE_JSON_BYTES)
+                    } ?: return@withContext null
+                    val body = String(bodyBytes, Charsets.UTF_8)
                     val json = JSONObject(body)
                     val tagName = json.optString("tag_name", "").trim()
                     if (tagName.isBlank()) return@withContext null
 
                     val remoteVersion = tagName.removePrefix("v").removePrefix("V").trim()
+                    if (parseVersion(remoteVersion) == null) return@withContext null
+
                     val currentVersion = getCurrentVersionName(context)
                     if (!isNewerVersion(remoteVersion, currentVersion)) {
+                        prefs.edit().putLong(KEY_LAST_CHECK_MS, now).apply()
                         return@withContext null
                     }
 
                     val assets = json.optJSONArray("assets") ?: return@withContext null
-                    var apkUrl: String? = null
-                    var apkSize = 0L
+                    val candidates = mutableListOf<ApkAssetCandidate>()
                     for (i in 0 until assets.length()) {
                         val asset = assets.optJSONObject(i) ?: continue
                         val name = asset.optString("name", "")
-                        if (name.endsWith(".apk", ignoreCase = true)) {
-                            apkUrl = asset.optString("browser_download_url", "")
-                            apkSize = asset.optLong("size", 0L)
-                            break
+                        val url = asset.optString("browser_download_url", "")
+                        if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
+                            candidates.add(
+                                ApkAssetCandidate(
+                                    name = name,
+                                    downloadUrl = url,
+                                    sizeBytes = asset.optLong("size", 0L)
+                                )
+                            )
                         }
                     }
-                    if (apkUrl.isNullOrBlank()) return@withContext null
+                    val selected = selectBestApkAsset(candidates, Build.SUPPORTED_ABIS) ?: return@withContext null
+                    // Record check timestamp only after validating response payload and selecting a compatible APK
+                    prefs.edit().putLong(KEY_LAST_CHECK_MS, now).apply()
 
                     AppReleaseInfo(
                         tagName = tagName,
                         versionName = remoteVersion,
                         changelog = json.optString("body", "").trim().ifBlank { "Нова версія застосунку." },
-                        apkDownloadUrl = apkUrl,
-                        apkSizeBytes = apkSize
+                        apkDownloadUrl = selected.downloadUrl,
+                        apkSizeBytes = selected.sizeBytes
                     )
                 }
             } catch (e: CancellationException) {
@@ -215,6 +229,10 @@ object AppUpdateManager {
         onProgress: (Float) -> Unit
     ): File? {
         return withContext(Dispatchers.IO) {
+            if (!downloadUrl.startsWith("https://", ignoreCase = true)) {
+                Log.w(TAG, "Refusing to download APK over non-HTTPS URL")
+                return@withContext null
+            }
             val updatesDir = File(context.cacheDir, "updates")
             if (!updatesDir.exists()) updatesDir.mkdirs()
             val targetFile = File(updatesDir, "update.apk")
@@ -231,6 +249,10 @@ object AppUpdateManager {
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext null
                     val body = resp.body ?: return@withContext null
+                    if (body.contentLength() > MAX_APK_BYTES) {
+                        Log.w(TAG, "APK contentLength exceeds allowed maximum: ${body.contentLength()}")
+                        return@withContext null
+                    }
                     val total = body.contentLength().takeIf { it > 0L } ?: expectedSizeBytes
                     var lastReportedMs = 0L
                     var lastReportedPct = -1
@@ -241,8 +263,12 @@ object AppUpdateManager {
                             var read: Int
                             while (input.read(buf).also { read = it } != -1) {
                                 coroutineContext.ensureActive()
-                                output.write(buf, 0, read)
                                 downloaded += read
+                                if (downloaded > MAX_APK_BYTES) {
+                                    Log.w(TAG, "APK download exceeded maximum size limit; aborting.")
+                                    return@withContext null
+                                }
+                                output.write(buf, 0, read)
                                 val now = System.currentTimeMillis()
                                 if (total > 0L) {
                                     val frac = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
@@ -265,7 +291,7 @@ object AppUpdateManager {
                 val sizeValid = tempFile.exists() &&
                     tempFile.length() > 100_000L &&
                     (expectedSizeBytes <= 0L || downloaded >= (expectedSizeBytes * 9L) / 10L)
-                if (!sizeValid) {
+                if (!sizeValid || !verifyDownloadedApkForInstall(context, tempFile)) {
                     tempFile.delete()
                     return@withContext null
                 }
@@ -288,7 +314,124 @@ object AppUpdateManager {
         }
     }
 
+    internal data class ApkAssetCandidate(
+        val name: String,
+        val downloadUrl: String,
+        val sizeBytes: Long
+    )
+
+    private val KNOWN_ABIS = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+
+    internal fun selectBestApkAsset(
+        candidates: List<ApkAssetCandidate>,
+        supportedAbis: Array<String>
+    ): ApkAssetCandidate? {
+        if (candidates.isEmpty()) return null
+        for (abi in supportedAbis) {
+            val abiLower = abi.lowercase()
+            candidates.firstOrNull { it.name.lowercase().contains(abiLower) }?.let { return it }
+        }
+        return candidates.firstOrNull { candidate ->
+            val lower = candidate.name.lowercase()
+            lower.contains("universal") || KNOWN_ABIS.none { abi -> lower.contains(abi) }
+        }
+    }
+
+    internal fun validateApkZipStructure(apkFile: File): Boolean {
+        if (!apkFile.exists() || apkFile.length() <= 100_000L) return false
+        return try {
+            val magic = ByteArray(4)
+            val read = apkFile.inputStream().use { it.read(magic) }
+            if (read != 4 ||
+                magic[0] != 0x50.toByte() ||
+                magic[1] != 0x4B.toByte() ||
+                magic[2] != 0x03.toByte() ||
+                magic[3] != 0x04.toByte()
+            ) {
+                return false
+            }
+            ZipFile(apkFile).use { zip ->
+                zip.getEntry("AndroidManifest.xml") != null &&
+                    zip.getEntry("classes.dex") != null
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    internal fun areSigningDigestsMatching(
+        installedDigests: Set<String>,
+        archiveDigests: Set<String>
+    ): Boolean {
+        return installedDigests.isNotEmpty() && archiveDigests == installedDigests
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractCertDigests(packageInfo: android.content.pm.PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            packageInfo.signingInfo?.let { info ->
+                if (info.hasMultipleSigners()) info.apkContentsSigners else info.signingCertificateHistory
+            }
+        } else {
+            packageInfo.signatures
+        } ?: return emptySet()
+
+        val md = MessageDigest.getInstance("SHA-256")
+        return signatures.map { sig ->
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
+    @Suppress("DEPRECATION")
+    fun verifyDownloadedApkForInstall(context: Context, apkFile: File): Boolean {
+        if (!validateApkZipStructure(apkFile)) {
+            Log.w(TAG, "Downloaded APK failed ZIP structure validation: ${apkFile.name}")
+            return false
+        }
+        return try {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            } ?: run {
+                Log.w(TAG, "Failed to parse downloaded APK archive info.")
+                return false
+            }
+
+            if (archiveInfo.packageName != context.packageName) {
+                Log.w(TAG, "Downloaded APK package mismatch: ${archiveInfo.packageName} != ${context.packageName}")
+                return false
+            }
+
+            val installedInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                pm.getPackageInfo(context.packageName, flags)
+            }
+            val installedDigests = extractCertDigests(installedInfo)
+            val archiveDigests = extractCertDigests(archiveInfo)
+            if (!areSigningDigestsMatching(installedDigests, archiveDigests)) {
+                Log.w(TAG, "Downloaded APK signing certificate does not match installed app.")
+                return false
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "APK verification error: ${e.message}")
+            false
+        }
+    }
+
     fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+        if (!verifyDownloadedApkForInstall(context, apkFile)) {
+            runCatching { apkFile.delete() }
+            return false
+        }
         return try {
             val uri = FileProvider.getUriForFile(
                 context,

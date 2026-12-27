@@ -23,15 +23,28 @@ interface AuthTokenStore {
     fun getRefreshToken(): String?
     fun saveTokens(accessToken: String, refreshToken: String?)
     fun onRefreshRejected()
+
+    fun getSessionEpoch(): Long = 0L
+
+    fun saveTokensIfEpochMatches(
+        expectedEpoch: Long,
+        accessToken: String,
+        refreshToken: String?
+    ): Boolean {
+        saveTokens(accessToken, refreshToken)
+        return true
+    }
 }
 
 /**
  * Thread-safe OkHttp Authenticator implementing transparent JWT refresh via `POST /api/auth/refresh`.
  *
  * Guarantees:
+ * - Never sends refresh tokens over remote cleartext HTTP
  * - Never intercepts auth endpoints (`/api/auth/login`, `register`, `refresh`, `revoke`)
  * - Prevents infinite retry loops when a refreshed token is still rejected
- * - Coalesces concurrent 401 responses under one lock so refresh token rotation runs only once
+ * - Coalesces concurrent 401 responses under one lock AND cools down repeated failures
+ * - Uses session epoch checks so stale refreshes cannot overwrite tokens after logout or account switch
  * - Preserves offline session on transient IO errors; wipes session only when backend rejects refresh
  */
 class TokenRefreshAuthenticator(
@@ -45,13 +58,23 @@ class TokenRefreshAuthenticator(
     private val refreshClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val failureCooldownMs: Long = 3_000L
 ) : Authenticator {
 
     private val refreshLock = Any()
     private val lastRejectedNotifyMs = AtomicLong(0L)
 
+    private var lastFailureAtMs: Long = 0L
+    private var lastFailureEpoch: Long = -1L
+    private var lastFailedRefreshToken: String? = null
+
     override fun authenticate(route: Route?, response: Response): Request? {
+        if (!ServerConfig.isSecureOrLoopbackUrl(response.request.url)) {
+            return null
+        }
+
         val configured = baseUrlProvider()?.trim()?.toHttpUrlOrNull()
         if (configured != null &&
             (!configured.host.equals(response.request.url.host, ignoreCase = true) ||
@@ -65,18 +88,19 @@ class TokenRefreshAuthenticator(
             return null
         }
 
+        val failedToken = response.request.header("Authorization")
+            ?.removePrefix("Bearer ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
         // Already retried after refresh and still got 401 -> stop loop and expire session
         if (unauthorizedResponseCount(response) >= 2) {
             notifySessionRejectedOnce()
             return null
         }
 
-        val failedToken = response.request.header("Authorization")
-            ?.removePrefix("Bearer ")
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-
         synchronized(refreshLock) {
+            val epochBeforeRefresh = tokenStore.getSessionEpoch()
             val latestToken = tokenStore.getAccessToken()
             // Another concurrent request already rotated the access token -> reuse it without calling /refresh again
             if (!latestToken.isNullOrBlank() && latestToken != failedToken) {
@@ -93,12 +117,39 @@ class TokenRefreshAuthenticator(
                 return null
             }
 
-            return executeRefreshAndRetry(response.request, refreshToken)
+            val now = clockMs()
+            if (lastFailureEpoch == epochBeforeRefresh &&
+                lastFailedRefreshToken == refreshToken &&
+                (now - lastFailureAtMs) in 0L until failureCooldownMs
+            ) {
+                return null
+            }
+
+            return executeRefreshAndRetry(response.request, refreshToken, epochBeforeRefresh)
         }
     }
 
-    private fun executeRefreshAndRetry(originalRequest: Request, refreshToken: String): Request? {
+    private fun recordFailure(epoch: Long, refreshToken: String) {
+        lastFailureAtMs = clockMs()
+        lastFailureEpoch = epoch
+        lastFailedRefreshToken = refreshToken
+    }
+
+    private fun clearFailure() {
+        lastFailureAtMs = 0L
+        lastFailureEpoch = -1L
+        lastFailedRefreshToken = null
+    }
+
+    private fun executeRefreshAndRetry(
+        originalRequest: Request,
+        refreshToken: String,
+        epochBeforeRefresh: Long
+    ): Request? {
         val refreshUrl = resolveRefreshUrl(originalRequest.url, baseUrlProvider())
+        if (!ServerConfig.isSecureOrLoopbackUrl(refreshUrl)) {
+            return null
+        }
         val payload = json.encodeToString(
             RefreshTokenRequestDto.serializer(),
             RefreshTokenRequestDto(refreshToken = refreshToken)
@@ -111,7 +162,10 @@ class TokenRefreshAuthenticator(
         return try {
             refreshClient.newCall(refreshRequest).execute().use { refreshResp ->
                 if (!refreshResp.isSuccessful) {
-                    if (refreshResp.code == 400 || refreshResp.code == 401 || refreshResp.code == 403) {
+                    recordFailure(epochBeforeRefresh, refreshToken)
+                    if ((refreshResp.code == 400 || refreshResp.code == 401 || refreshResp.code == 403) &&
+                        tokenStore.getSessionEpoch() == epochBeforeRefresh
+                    ) {
                         notifySessionRejectedOnce()
                     }
                     return null
@@ -119,36 +173,52 @@ class TokenRefreshAuthenticator(
 
                 val bodyString = refreshResp.body?.string().orEmpty()
                 if (bodyString.isBlank()) {
-                    notifySessionRejectedOnce()
+                    recordFailure(epochBeforeRefresh, refreshToken)
+                    if (tokenStore.getSessionEpoch() == epochBeforeRefresh) {
+                        notifySessionRejectedOnce()
+                    }
                     return null
                 }
 
                 val authDto = json.decodeFromString(AuthResponseDto.serializer(), bodyString)
                 val newAccessToken = authDto.resolvedAccessToken()
                 if (newAccessToken.isNullOrBlank()) {
-                    notifySessionRejectedOnce()
+                    recordFailure(epochBeforeRefresh, refreshToken)
+                    if (tokenStore.getSessionEpoch() == epochBeforeRefresh) {
+                        notifySessionRejectedOnce()
+                    }
                     return null
                 }
 
-                tokenStore.saveTokens(
+                val rotatedRefresh = authDto.refreshToken?.takeIf { it.isNotBlank() } ?: refreshToken
+                val saved = tokenStore.saveTokensIfEpochMatches(
+                    expectedEpoch = epochBeforeRefresh,
                     accessToken = newAccessToken,
-                    refreshToken = authDto.refreshToken?.takeIf { it.isNotBlank() } ?: refreshToken
+                    refreshToken = rotatedRefresh
                 )
+                if (!saved) {
+                    // Logout or account switch occurred while refresh was in flight
+                    return null
+                }
+
+                clearFailure()
 
                 originalRequest.newBuilder()
                     .header("Authorization", "Bearer $newAccessToken")
                     .build()
             }
         } catch (_: IOException) {
-            // Transient network failure: do not wipe local session offline
+            // Transient network failure: record cooldown and do not wipe local session offline
+            recordFailure(epochBeforeRefresh, refreshToken)
             null
         } catch (_: Exception) {
+            recordFailure(epochBeforeRefresh, refreshToken)
             null
         }
     }
 
     private fun notifySessionRejectedOnce() {
-        val now = System.currentTimeMillis()
+        val now = clockMs()
         val prev = lastRejectedNotifyMs.get()
         if (now - prev >= 2_000L && lastRejectedNotifyMs.compareAndSet(prev, now)) {
             tokenStore.onRefreshRejected()

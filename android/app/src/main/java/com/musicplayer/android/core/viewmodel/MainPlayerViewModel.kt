@@ -210,9 +210,39 @@ class MainPlayerViewModel(
     private val _statsError = MutableStateFlow<String?>(null)
     val statsError: StateFlow<String?> = _statsError.asStateFlow()
 
-    private val localToRemotePlaylistIds = java.util.concurrent.ConcurrentHashMap<Long, Int>()
+    private val localToRemotePlaylistIds = java.util.concurrent.ConcurrentHashMap<Long, Int>().apply {
+        putAll(sessionManager.getSyncedPlaylistMapping())
+    }
     private val playlistSyncMutex = Mutex()
     private val favoriteSyncMutex = Mutex()
+    private val userManuallyPaused = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun persistPlaylistMapping() {
+        sessionManager.saveSyncedPlaylistMapping(localToRemotePlaylistIds)
+    }
+
+    private suspend fun clearAccountLocalState(previousAccountPlaylistIds: Set<Long>) {
+        playerController.pause()
+        playerController.setQueue(emptyList())
+        lastSavedQueueSignature = null
+        lastPositionSaveTimeMs = 0L
+        _systemReport.value = null
+        _userStatsSummary.value = null
+        _searchHistory.value = emptyList()
+        sessionManager.clearPlaybackSession()
+        sessionManager.clearSearchHistory()
+        sessionManager.clearAccountOwnedPlaylistTracking()
+        localToRemotePlaylistIds.clear()
+        com.musicplayer.android.ui.widget.MusicWidgetProvider.clearWidgetState(getApplication())
+        NetworkClient.clearHttpCache()
+        withContext(Dispatchers.IO) {
+            runCatching { db.favoriteTrackDao().clearAll() }
+            runCatching { db.playHistoryDao().clearAllHistory() }
+            if (previousAccountPlaylistIds.isNotEmpty()) {
+                runCatching { db.localPlaylistDao().deletePlaylistsByIds(previousAccountPlaylistIds.toList()) }
+            }
+        }
+    }
 
     private val _cachedSearchQuery = MutableStateFlow("")
     val cachedSearchQuery: StateFlow<String> = _cachedSearchQuery.asStateFlow()
@@ -223,7 +253,11 @@ class MainPlayerViewModel(
             if (query.isBlank()) {
                 db.cachedTrackDao().getAllCachedTracks()
             } else {
-                db.cachedTrackDao().searchCachedTracks(query.trim())
+                val escaped = query.trim()
+                    .replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_")
+                db.cachedTrackDao().searchCachedTracks(escaped)
             }
         }
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
@@ -693,6 +727,7 @@ class MainPlayerViewModel(
         loadBackendDataJob?.cancel()
         loadBackendDataJob = null
         viewModelScope.launch {
+            val ownedIds = sessionManager.getAccountOwnedPlaylistIds() + localToRemotePlaylistIds.keys
             sessionManager.clearSession()
             NetworkClient.authInterceptor.authToken = null
             _currentUser.value = null
@@ -700,7 +735,8 @@ class MainPlayerViewModel(
             _playlists.value = emptyList()
             _favoriteTracks.value = emptyList()
             _favoriteRadioStations.value = emptyList()
-            localToRemotePlaylistIds.clear()
+            clearAccountLocalState(ownedIds)
+            sessionManager.saveLastAccountUserId(null)
             _authStatusMessage.value = "Сесія закінчилась (401). Будь ласка, увійдіть знову"
         }
     }
@@ -792,8 +828,7 @@ class MainPlayerViewModel(
                     playerController.addTracksToQueue(similar)
                     android.util.Log.i("Autoplay", "Added ${similar.size} similar tracks to queue")
                     val st = playbackState.value
-                    val effDur = st.durationMs.takeIf { it > 0L } ?: currentTrack.durationMs
-                    if (st.isEnded || (!st.isPlaying && effDur > 0L && st.currentPositionMs >= (effDur - 2_000L))) {
+                    if (shouldAutoplayAdvanceAfterAppend(st.isEnded, st.isPlaying, userManuallyPaused.get())) {
                         delay(150)
                         playerController.playNext()
                     }
@@ -1040,6 +1075,7 @@ class MainPlayerViewModel(
 
     // Player Actions
     fun play() {
+        userManuallyPaused.set(false)
         if (playbackState.value.currentTrack != null) {
             playerController.play()
         } else {
@@ -1073,6 +1109,7 @@ class MainPlayerViewModel(
     fun getLastPlayedTrack(): Pair<AudioTrack, Long>? = sessionManager.getLastPlayedTrack()
 
     fun pause() {
+        userManuallyPaused.set(true)
         // Immediately persist current position and queue upon pausing to never lose playback state
         val state = playbackState.value
         val track = state.currentTrack
@@ -1086,23 +1123,26 @@ class MainPlayerViewModel(
     }
 
     fun playNext() {
+        userManuallyPaused.set(false)
         val current = playbackState.value.currentTrack
         val state = playbackState.value
-        // When user taps "Next" on the last song in queue, trigger instant Autoplay extension
+        // When user taps "Next" on the last song in queue, respect autoplay setting
         if (!state.hasNext) {
             if (state.repeatMode == PlaybackState.REPEAT_MODE_ALL && state.queue.isNotEmpty()) {
                 playerController.setQueue(state.queue, startIndex = 0, autoPlay = true)
                 return
             }
-            if (current != null && !current.isLiveStream) {
+            if (_autoplayEnabled.value && current != null && !current.isLiveStream) {
                 playNextWithAutoplay(current, state.queue)
                 return
             }
+            return
         }
         playerController.playNext()
     }
 
     fun playPrevious() {
+        userManuallyPaused.set(false)
         val state = playbackState.value
         if (state.currentPositionMs > 3_500L) {
             playerController.seekTo(0L)
@@ -1511,6 +1551,7 @@ class MainPlayerViewModel(
     fun getBaseUrl(): String = sessionManager.getBaseUrl()
 
     fun playTrack(track: AudioTrack) {
+        userManuallyPaused.set(false)
         cancelPendingAutoplay()
         val currentTrack = playbackState.value.currentTrack
         if (currentTrack != null && areTrackIdsEqual(track.id, currentTrack.id)) {
@@ -1543,6 +1584,7 @@ class MainPlayerViewModel(
     }
 
     fun playLocalTrack(track: AudioTrack) {
+        userManuallyPaused.set(false)
         cancelPendingAutoplay()
         val currentTrack = playbackState.value.currentTrack
         if (currentTrack != null && areTrackIdsEqual(track.id, currentTrack.id)) {
@@ -1776,13 +1818,10 @@ class MainPlayerViewModel(
                         db.cachedTrackDao().getDownloadedTracksSync().filter { it.hasValidDownloadedFile() }
                     }.getOrDefault(emptyList())
                 }
-                val enriched = scanned
+                val filteredLocals = scanned
                     .filterNot { com.musicplayer.android.core.audio.UnplayableTrackRegistry.isUnplayable(it.id) }
-                    .map { local ->
-                        val (withCover, _) = com.musicplayer.android.core.audio.TrackDownloadManager
-                            .enrichLocalTrackWithCachedArtwork(local, cachedDownloaded)
-                        withCover
-                    }
+                val enriched = com.musicplayer.android.core.audio.TrackDownloadManager
+                    .enrichLocalTracksWithCachedArtwork(filteredLocals, cachedDownloaded)
                 _localTracks.value = enriched
 
                 // Backfill missing offline covers for previously downloaded tracks in background
@@ -1802,9 +1841,8 @@ class MainPlayerViewModel(
                                 .downloadArtworkToOfflineCache(appCtx, entity.id, entity.artworkUrl)
                             if (!localCoverUri.isNullOrBlank() && localCoverUri.startsWith("file://")) {
                                 runCatching {
-                                    // Never resurrect a row that was deleted while the cover downloaded
-                                    if (db.cachedTrackDao().getTrackById(entity.id) != null) {
-                                        db.cachedTrackDao().insertTrack(entity.copy(artworkUrl = localCoverUri))
+                                    // Atomic column update never overwrites localFilePath with stale snapshot data
+                                    if (db.cachedTrackDao().updateArtworkUrl(entity.id, localCoverUri) > 0) {
                                         anyUpdated = true
                                     }
                                 }
@@ -1815,10 +1853,8 @@ class MainPlayerViewModel(
                             val refreshedCached = runCatching {
                                 db.cachedTrackDao().getDownloadedTracksSync().filter { it.hasValidDownloadedFile() }
                             }.getOrDefault(emptyList())
-                            val reEnriched = _localTracks.value.map { local ->
-                                com.musicplayer.android.core.audio.TrackDownloadManager
-                                    .enrichLocalTrackWithCachedArtwork(local, refreshedCached).first
-                            }
+                            val reEnriched = com.musicplayer.android.core.audio.TrackDownloadManager
+                                .enrichLocalTracksWithCachedArtwork(_localTracks.value, refreshedCached)
                             _localTracks.value = reEnriched
                         }
                     }
@@ -2015,7 +2051,7 @@ class MainPlayerViewModel(
      */
     fun searchAllSources(query: String, limit: Int = 20) {
         unifiedSearchJob?.cancel()
-        if (query.isBlank()) {
+        if (!com.musicplayer.android.core.audio.hasSearchableQueryContent(query)) {
             _unifiedSearchResults.value = emptyList()
             _unifiedSearchErrors.value = emptyMap()
             _isUnifiedSearchOffline.value = false
@@ -2089,7 +2125,7 @@ class MainPlayerViewModel(
     fun updateSearchQuery(query: String) {
         val q = query.trim()
         _searchQuery.value = q
-        if (q.isBlank()) {
+        if (!com.musicplayer.android.core.audio.hasSearchableQueryContent(q)) {
             searchPipelineJob?.cancel()
             suggestionJob?.cancel()
             youtubeSearchJob?.cancel()
@@ -2100,7 +2136,7 @@ class MainPlayerViewModel(
             _searchSuggestions.value = emptyList()
             _searchedYouTubeTracks.value = emptyList()
             _unifiedSearchResults.value = emptyList()
-            _searchUiResults.value = SearchUiResults()
+            _searchUiResults.value = SearchUiResults(query = if (q.isBlank()) "" else q)
             return
         }
 
@@ -2475,16 +2511,18 @@ class MainPlayerViewModel(
                 val localList = db.localPlaylistDao().getAllPlaylists().first().toMutableList()
                 for ((summary, detail) in remoteDetails) {
                     val cleanName = summary.name.trim().ifBlank { "Playlist" }
+                    // Match strictly by explicit local->remote mapping so unlinked local playlists from another account are never mixed
                     val mappedLocalId = localToRemotePlaylistIds.entries.firstOrNull { it.value == summary.id }?.key
                     val matchedLocal = mappedLocalId?.let { id -> localList.firstOrNull { it.id == id } }
-                        ?: localList.firstOrNull { it.name.trim().equals(cleanName, ignoreCase = true) }
                     val localPlaylistId = matchedLocal?.id ?: run {
                         val created = LocalPlaylistEntity(name = cleanName)
                         val newId = db.localPlaylistDao().insertPlaylist(created)
                         localList.add(created.copy(id = newId))
+                        sessionManager.addAccountOwnedPlaylistId(newId)
                         newId
                     }
                     localToRemotePlaylistIds[localPlaylistId] = summary.id
+                    persistPlaylistMapping()
 
                     val remoteTracks = detail?.tracks.orEmpty()
                     if (remoteTracks.isEmpty()) continue
@@ -2537,6 +2575,7 @@ class MainPlayerViewModel(
             try {
                 val localId = db.localPlaylistDao().insertPlaylist(LocalPlaylistEntity(name = trimmed))
                 if (sessionManager.isLoggedIn()) {
+                    sessionManager.addAccountOwnedPlaylistId(localId)
                     ensureRemotePlaylistId(localId, trimmed)
                 }
             } catch (e: Exception) {
@@ -2624,6 +2663,7 @@ class MainPlayerViewModel(
                 onCreated?.invoke(plId)
 
                 if (sessionManager.isLoggedIn()) {
+                    sessionManager.addAccountOwnedPlaylistId(plId)
                     val remoteId = ensureRemotePlaylistId(plId, trimmed)
                     if (remoteId != null && tracks.isNotEmpty()) {
                         syncTracksToRemotePlaylist(remoteId, tracks)
@@ -2678,6 +2718,7 @@ class MainPlayerViewModel(
                 val mappedLocalId = localToRemotePlaylistIds.entries.firstOrNull { it.value == playlistId }?.key
                 if (mappedLocalId != null) {
                     localToRemotePlaylistIds.remove(mappedLocalId)
+                    persistPlaylistMapping()
                     db.localPlaylistDao().deletePlaylist(mappedLocalId)
                     db.localPlaylistDao().deleteTracksForPlaylist(mappedLocalId)
                 }
@@ -2822,21 +2863,10 @@ class MainPlayerViewModel(
                 localToRemotePlaylistIds[localPlaylistId]?.let { cachedId ->
                     return@withLock cachedId
                 }
-            }
-
-            var remotePlaylists = _playlists.value
-            var matched = remotePlaylists.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
-            if (matched == null) {
-                val fetchResp = runCatching { apiService.getPlaylists() }.getOrNull()
-                if (fetchResp?.isSuccessful == true) {
-                    remotePlaylists = fetchResp.body().orEmpty()
-                    _playlists.value = remotePlaylists
-                    matched = remotePlaylists.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+                // Never hijack an existing remote playlist by name for an unlinked local playlist.
+                if (localPlaylistId !in sessionManager.getAccountOwnedPlaylistIds()) {
+                    return@withLock null
                 }
-            }
-            if (matched != null) {
-                if (localPlaylistId != null) localToRemotePlaylistIds[localPlaylistId] = matched.id
-                return@withLock matched.id
             }
 
             val createResp = runCatching {
@@ -2845,7 +2875,11 @@ class MainPlayerViewModel(
             if (createResp?.isSuccessful == true) {
                 val created = createResp.body()
                 if (created != null) {
-                    if (localPlaylistId != null) localToRemotePlaylistIds[localPlaylistId] = created.id
+                    if (localPlaylistId != null) {
+                        localToRemotePlaylistIds[localPlaylistId] = created.id
+                        sessionManager.addAccountOwnedPlaylistId(localPlaylistId)
+                        persistPlaylistMapping()
+                    }
                     runCatching { apiService.getPlaylists() }.getOrNull()?.let { refreshResp ->
                         if (refreshResp.isSuccessful) {
                             _playlists.value = refreshResp.body().orEmpty()
@@ -2896,24 +2930,14 @@ class MainPlayerViewModel(
 
     private suspend fun syncPlaylistTrackRemovalToBackend(
         localPlaylistId: Long,
-        playlistName: String?,
+        @Suppress("UNUSED_PARAMETER") playlistName: String?,
         trackId: String
     ) {
         val (source, externalId) = TrackSourceResolver.resolveFromId(trackId) ?: return
         playlistSyncMutex.withLock {
             if (!sessionManager.isLoggedIn()) return@withLock
-            val cleanName = playlistName?.trim()
-            var remoteId = localToRemotePlaylistIds[localPlaylistId]
-            if (remoteId == null && !cleanName.isNullOrBlank()) {
-                remoteId = _playlists.value.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }?.id
-                    ?: runCatching { apiService.getPlaylists() }.getOrNull()
-                        ?.takeIf { it.isSuccessful }
-                        ?.body()
-                        ?.also { _playlists.value = it }
-                        ?.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
-                        ?.id
-            }
-            val targetPlaylistId = remoteId ?: return@withLock
+            // Strictly require explicit local->remote playlist linkage; never delete tracks by name match.
+            val targetPlaylistId = localToRemotePlaylistIds[localPlaylistId] ?: return@withLock
             try {
                 val detailResp = apiService.getPlaylist(targetPlaylistId)
                 val remoteTrack = detailResp.body()?.tracks?.firstOrNull {
@@ -2933,20 +2957,13 @@ class MainPlayerViewModel(
         }
     }
 
-    private suspend fun syncPlaylistDeletionToBackend(localPlaylistId: Long, playlistName: String?) {
+    private suspend fun syncPlaylistDeletionToBackend(localPlaylistId: Long, @Suppress("UNUSED_PARAMETER") playlistName: String?) {
         playlistSyncMutex.withLock {
             if (!sessionManager.isLoggedIn()) return@withLock
-            val cleanName = playlistName?.trim()
-            var remoteId = localToRemotePlaylistIds.remove(localPlaylistId)
-            if (remoteId == null && !cleanName.isNullOrBlank()) {
-                remoteId = _playlists.value.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }?.id
-                    ?: runCatching { apiService.getPlaylists() }.getOrNull()
-                        ?.takeIf { it.isSuccessful }
-                        ?.body()
-                        ?.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
-                        ?.id
-            }
-            val targetId = remoteId ?: return@withLock
+            // Only delete a remote playlist explicitly linked to this local playlist ID.
+            // Never delete a cloud playlist solely by matching name.
+            val targetId = localToRemotePlaylistIds.remove(localPlaylistId) ?: return@withLock
+            persistPlaylistMapping()
             try {
                 val delResp = apiService.deletePlaylist(targetId)
                 if (delResp.isSuccessful) {
@@ -3254,14 +3271,21 @@ class MainPlayerViewModel(
                     val authData = resp.body()!!
                     val token = authData.resolvedAccessToken()
                     if (!token.isNullOrBlank()) {
+                        val prevUserId = sessionManager.getLastAccountUserId() ?: sessionManager.getUserId()
+                        val newUserId = authData.userId
+                        if (prevUserId != null && newUserId != null && prevUserId != newUserId) {
+                            val ownedIds = sessionManager.getAccountOwnedPlaylistIds() + localToRemotePlaylistIds.keys
+                            clearAccountLocalState(ownedIds)
+                        }
                         NetworkClient.authInterceptor.authToken = token
                         sessionManager.saveSession(
                             token = token,
-                            userId = authData.userId,
+                            userId = newUserId,
                             username = authData.username,
                             email = authData.email ?: email,
                             refreshToken = authData.refreshToken
                         )
+                        sessionManager.saveLastAccountUserId(newUserId)
                         _currentUser.value = authData.username ?: authData.email ?: email
                         _authStatusMessage.value = "Авторизовано: ${_currentUser.value}"
                         sessionGeneration.incrementAndGet()
@@ -3287,14 +3311,21 @@ class MainPlayerViewModel(
                     val user = resp.body()
                     val accessToken = user?.resolvedAccessToken()
                     if (!accessToken.isNullOrBlank()) {
+                        val prevUserId = sessionManager.getLastAccountUserId() ?: sessionManager.getUserId()
+                        val newUserId = user.id
+                        if (prevUserId != null && prevUserId != newUserId) {
+                            val ownedIds = sessionManager.getAccountOwnedPlaylistIds() + localToRemotePlaylistIds.keys
+                            clearAccountLocalState(ownedIds)
+                        }
                         NetworkClient.authInterceptor.authToken = accessToken
                         sessionManager.saveSession(
                             token = accessToken,
-                            userId = user.id,
+                            userId = newUserId,
                             username = user.username,
                             email = user.email,
                             refreshToken = user.refreshToken
                         )
+                        sessionManager.saveLastAccountUserId(newUserId)
                         _currentUser.value = user.username
                         _authStatusMessage.value = "Реєстрація успішна! Авторизовано: ${user.username}"
                         sessionGeneration.incrementAndGet()
@@ -3319,20 +3350,25 @@ class MainPlayerViewModel(
         loadBackendDataJob?.cancel()
         loadBackendDataJob = null
         val currentRefresh = sessionManager.getRefreshToken()
-        sessionManager.clearSession()
+        val ownedIds = sessionManager.getAccountOwnedPlaylistIds() + localToRemotePlaylistIds.keys
         NetworkClient.authInterceptor.authToken = null
+        sessionManager.clearSession()
+        sessionManager.saveLastAccountUserId(null)
         _currentUser.value = null
         _userStatsSummary.value = null
+        _systemReport.value = null
         _playlists.value = emptyList()
         _favoriteTracks.value = emptyList()
         _favoriteRadioStations.value = emptyList()
-        localToRemotePlaylistIds.clear()
         _authStatusMessage.value = "Ви вийшли з акаунту"
 
-        if (!currentRefresh.isNullOrBlank()) {
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching {
-                    apiService.revokeToken(RefreshTokenRequestDto(refreshToken = currentRefresh))
+        viewModelScope.launch {
+            clearAccountLocalState(ownedIds)
+            if (!currentRefresh.isNullOrBlank()) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        apiService.revokeToken(RefreshTokenRequestDto(refreshToken = currentRefresh))
+                    }
                 }
             }
         }
@@ -3350,13 +3386,19 @@ class MainPlayerViewModel(
             _statsError.value = null
             try {
                 val (systemResp, overviewResp, userResp) = supervisorScope {
-                    val systemDeferred = async(Dispatchers.IO) {
-                        runCatching { apiService.getSystemReport(normalizedPeriod) }.getOrNull()
+                    val isLoggedIn = sessionManager.isLoggedIn()
+                    val systemDeferred = if (isLoggedIn) {
+                        async(Dispatchers.IO) {
+                            runCatching { apiService.getSystemReport(normalizedPeriod) }.getOrNull()
+                        }
+                    } else {
+                        _systemReport.value = null
+                        null
                     }
                     val overviewDeferred = async(Dispatchers.IO) {
                         runCatching { apiService.getPublicOverview() }.getOrNull()
                     }
-                    val userDeferred = if (sessionManager.isLoggedIn()) {
+                    val userDeferred = if (isLoggedIn) {
                         async(Dispatchers.IO) {
                             runCatching { apiService.getUserStatsSummary(normalizedPeriod) }.getOrNull()
                         }
@@ -3365,7 +3407,7 @@ class MainPlayerViewModel(
                         null
                     }
                     Triple(
-                        systemDeferred.await(),
+                        systemDeferred?.await(),
                         overviewDeferred.await(),
                         userDeferred?.await()
                     )
@@ -3734,10 +3776,18 @@ class MainPlayerViewModel(
     }
 
     companion object {
+        internal fun shouldAutoplayAdvanceAfterAppend(
+            isEnded: Boolean,
+            isPlaying: Boolean,
+            userManuallyPaused: Boolean
+        ): Boolean = isEnded && !isPlaying && !userManuallyPaused
+
         internal fun buildQueuePersistenceSignature(queue: List<AudioTrack>, currentIndex: Int): String {
             var hash = 1
             for (t in queue) {
                 hash = 31 * hash + t.id.hashCode()
+                hash = 31 * hash + t.audioUrl.hashCode()
+                hash = 31 * hash + (t.artworkUrl?.hashCode() ?: 0)
             }
             return "${queue.size}:$hash:$currentIndex"
         }

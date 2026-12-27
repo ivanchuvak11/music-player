@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -381,9 +382,14 @@ fun ExternalPlaylistsDialog(
                             OutlinedButton(
                                 onClick = {
                                     viewModel.saveOpenedPlaylistToLibrary { _, savedTitle ->
+                                        val message = if (details.isIncomplete) {
+                                            "Збережено неповний плейлист (${details.tracks.size} треків): $savedTitle"
+                                        } else {
+                                            context.getString(R.string.playlist_saved_toast, savedTitle)
+                                        }
                                         Toast.makeText(
                                             context,
-                                            context.getString(R.string.playlist_saved_toast, savedTitle),
+                                            message,
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     }
@@ -444,6 +450,36 @@ fun ExternalPlaylistsDialog(
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
+
+                        if (details.isIncomplete && !details.incompleteReason.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(DarkRefTheme.SurfaceCard)
+                                    .border(
+                                        1.dp,
+                                        DarkRefTheme.AccentAmber.copy(alpha = 0.45f),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = null,
+                                    tint = DarkRefTheme.AccentAmber,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = details.incompleteReason,
+                                    fontSize = 12.sp,
+                                    color = DarkRefTheme.TextSecondary
+                                )
+                            }
+                        }
 
                         when {
                             isLoadingOpened && details.tracks.isEmpty() -> {

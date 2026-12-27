@@ -89,7 +89,9 @@ abstract class AppDatabase : RoomDatabase() {
                 """.trimIndent())
                 db.execSQL("""
                     INSERT INTO playlist_tracks_new (id, playlistId, trackId, title, artist, audioUrl, artworkUrl, durationMs, isLocal, addedAt)
-                    SELECT id, playlistId, trackId, title, artist, audioUrl, NULL, durationMs, isLocal, addedAt FROM playlist_tracks
+                    SELECT id, playlistId, trackId, title, artist, audioUrl, NULL, durationMs, isLocal, addedAt
+                    FROM playlist_tracks
+                    WHERE playlistId IN (SELECT id FROM local_playlists)
                 """.trimIndent())
                 db.execSQL("DROP TABLE playlist_tracks")
                 db.execSQL("ALTER TABLE playlist_tracks_new RENAME TO playlist_tracks")
@@ -98,15 +100,49 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        private fun createFullSchema7(db: SupportSQLiteDatabase) {
-            db.execSQL("DROP TABLE IF EXISTS cached_tracks")
-            db.execSQL("DROP TABLE IF EXISTS favorite_tracks")
-            db.execSQL("DROP TABLE IF EXISTS play_history")
-            db.execSQL("DROP TABLE IF EXISTS playlist_tracks")
-            db.execSQL("DROP TABLE IF EXISTS local_playlists")
+        private fun tableExists(db: SupportSQLiteDatabase, tableName: String): Boolean {
+            return db.query(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                arrayOf(tableName)
+            ).use { cursor -> cursor.moveToFirst() }
+        }
 
+        private fun columnExists(
+            db: SupportSQLiteDatabase,
+            tableName: String,
+            columnName: String
+        ): Boolean {
+            return db.query("PRAGMA table_info($tableName)").use { cursor ->
+                val nameIndex = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIndex >= 0 && cursor.getString(nameIndex).equals(columnName, ignoreCase = true)) {
+                        return@use true
+                    }
+                }
+                false
+            }
+        }
+
+        private fun hasCascadeFkToLocalPlaylists(db: SupportSQLiteDatabase): Boolean {
+            return db.query("PRAGMA foreign_key_list(playlist_tracks)").use { cursor ->
+                val tableIndex = cursor.getColumnIndex("table")
+                val onDeleteIndex = cursor.getColumnIndex("on_delete")
+                while (cursor.moveToNext()) {
+                    val targetTable = if (tableIndex >= 0) cursor.getString(tableIndex) else null
+                    val onDelete = if (onDeleteIndex >= 0) cursor.getString(onDeleteIndex) else null
+                    if (targetTable.equals("local_playlists", ignoreCase = true) &&
+                        onDelete.equals("CASCADE", ignoreCase = true)
+                    ) {
+                        return@use true
+                    }
+                }
+                false
+            }
+        }
+
+        private fun migrateToSchema7PreservingData(db: SupportSQLiteDatabase) {
             db.execSQL("""
-                CREATE TABLE cached_tracks (
+                CREATE TABLE IF NOT EXISTS cached_tracks (
                     id TEXT PRIMARY KEY NOT NULL,
                     title TEXT NOT NULL,
                     artist TEXT NOT NULL,
@@ -117,10 +153,12 @@ abstract class AppDatabase : RoomDatabase() {
                     cachedAtTimestamp INTEGER NOT NULL
                 )
             """.trimIndent())
-            db.execSQL("CREATE INDEX IF NOT EXISTS index_cached_tracks_cachedAtTimestamp ON cached_tracks(cachedAtTimestamp)")
+            if (!columnExists(db, "cached_tracks", "artworkUrl")) {
+                db.execSQL("ALTER TABLE cached_tracks ADD COLUMN artworkUrl TEXT")
+            }
 
             db.execSQL("""
-                CREATE TABLE favorite_tracks (
+                CREATE TABLE IF NOT EXISTS favorite_tracks (
                     id TEXT PRIMARY KEY NOT NULL,
                     title TEXT NOT NULL,
                     artist TEXT NOT NULL,
@@ -130,10 +168,12 @@ abstract class AppDatabase : RoomDatabase() {
                     favoritedAtTimestamp INTEGER NOT NULL
                 )
             """.trimIndent())
-            db.execSQL("CREATE INDEX IF NOT EXISTS index_favorite_tracks_favoritedAtTimestamp ON favorite_tracks(favoritedAtTimestamp)")
+            if (!columnExists(db, "favorite_tracks", "artworkUrl")) {
+                db.execSQL("ALTER TABLE favorite_tracks ADD COLUMN artworkUrl TEXT")
+            }
 
             db.execSQL("""
-                CREATE TABLE play_history (
+                CREATE TABLE IF NOT EXISTS play_history (
                     historyId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
                     trackId TEXT NOT NULL,
                     title TEXT NOT NULL,
@@ -145,45 +185,81 @@ abstract class AppDatabase : RoomDatabase() {
                     playedAtTimestamp INTEGER NOT NULL DEFAULT 0
                 )
             """.trimIndent())
-            db.execSQL("CREATE INDEX IF NOT EXISTS index_play_history_trackId ON play_history(trackId)")
-            db.execSQL("CREATE INDEX IF NOT EXISTS index_play_history_playedAtTimestamp ON play_history(playedAtTimestamp)")
+            if (!columnExists(db, "play_history", "artworkUrl")) {
+                db.execSQL("ALTER TABLE play_history ADD COLUMN artworkUrl TEXT")
+            }
+            if (!columnExists(db, "play_history", "lastPositionMs")) {
+                db.execSQL("ALTER TABLE play_history ADD COLUMN lastPositionMs INTEGER NOT NULL DEFAULT 0")
+            }
 
             db.execSQL("""
-                CREATE TABLE local_playlists (
+                CREATE TABLE IF NOT EXISTS local_playlists (
                     id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
                     name TEXT NOT NULL,
                     createdAt INTEGER NOT NULL
                 )
             """.trimIndent())
 
-            db.execSQL("""
-                CREATE TABLE playlist_tracks (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-                    playlistId INTEGER NOT NULL,
-                    trackId TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    artist TEXT NOT NULL,
-                    audioUrl TEXT NOT NULL,
-                    artworkUrl TEXT,
-                    durationMs INTEGER NOT NULL DEFAULT 0,
-                    isLocal INTEGER NOT NULL DEFAULT 1,
-                    addedAt INTEGER NOT NULL DEFAULT 0,
-                    FOREIGN KEY(playlistId) REFERENCES local_playlists(id) ON DELETE CASCADE
-                )
-            """.trimIndent())
-            db.execSQL("CREATE INDEX IF NOT EXISTS index_playlist_tracks_playlistId ON playlist_tracks(playlistId)")
-            db.execSQL("CREATE INDEX IF NOT EXISTS index_playlist_tracks_trackId ON playlist_tracks(trackId)")
+            if (!tableExists(db, "playlist_tracks")) {
+                db.execSQL("""
+                    CREATE TABLE playlist_tracks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        playlistId INTEGER NOT NULL,
+                        trackId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        artist TEXT NOT NULL,
+                        audioUrl TEXT NOT NULL,
+                        artworkUrl TEXT,
+                        durationMs INTEGER NOT NULL DEFAULT 0,
+                        isLocal INTEGER NOT NULL DEFAULT 1,
+                        addedAt INTEGER NOT NULL DEFAULT 0,
+                        FOREIGN KEY(playlistId) REFERENCES local_playlists(id) ON DELETE CASCADE
+                    )
+                """.trimIndent())
+            } else {
+                val hasArtwork = columnExists(db, "playlist_tracks", "artworkUrl")
+                val hasCascade = hasCascadeFkToLocalPlaylists(db)
+                if (!hasArtwork || !hasCascade) {
+                    val artworkSelect = if (hasArtwork) "artworkUrl" else "NULL"
+                    db.execSQL("DROP TABLE IF EXISTS playlist_tracks_new")
+                    db.execSQL("""
+                        CREATE TABLE playlist_tracks_new (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            playlistId INTEGER NOT NULL,
+                            trackId TEXT NOT NULL,
+                            title TEXT NOT NULL,
+                            artist TEXT NOT NULL,
+                            audioUrl TEXT NOT NULL,
+                            artworkUrl TEXT,
+                            durationMs INTEGER NOT NULL DEFAULT 0,
+                            isLocal INTEGER NOT NULL DEFAULT 1,
+                            addedAt INTEGER NOT NULL DEFAULT 0,
+                            FOREIGN KEY(playlistId) REFERENCES local_playlists(id) ON DELETE CASCADE
+                        )
+                    """.trimIndent())
+                    db.execSQL("""
+                        INSERT INTO playlist_tracks_new (id, playlistId, trackId, title, artist, audioUrl, artworkUrl, durationMs, isLocal, addedAt)
+                        SELECT id, playlistId, trackId, title, artist, audioUrl, $artworkSelect, durationMs, isLocal, addedAt
+                        FROM playlist_tracks
+                        WHERE playlistId IN (SELECT id FROM local_playlists)
+                    """.trimIndent())
+                    db.execSQL("DROP TABLE playlist_tracks")
+                    db.execSQL("ALTER TABLE playlist_tracks_new RENAME TO playlist_tracks")
+                }
+            }
+
+            ensureSchema7Indexes(db)
         }
 
-        private val MIGRATION_1_7 = object : Migration(1, 7) {
+        internal val MIGRATION_1_7 = object : Migration(1, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                createFullSchema7(db)
+                migrateToSchema7PreservingData(db)
             }
         }
 
-        private val MIGRATION_2_7 = object : Migration(2, 7) {
+        internal val MIGRATION_2_7 = object : Migration(2, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                createFullSchema7(db)
+                migrateToSchema7PreservingData(db)
             }
         }
 

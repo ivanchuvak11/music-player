@@ -77,7 +77,7 @@ data class AudioTrack(
             val rawUriString = uri?.toString().orEmpty()
             val canonicalUriString = if (
                 mediaItem.mediaId.startsWith("youtube_") &&
-                (rawUriString.isBlank() || rawUriString.contains("googlevideo.com", ignoreCase = true))
+                (rawUriString.isBlank() || HlsManifestValidator.isDirectGoogleVideoUrl(rawUriString))
             ) {
                 val videoId = mediaItem.mediaId.removePrefix("youtube_").trim()
                 if (videoId.isNotBlank()) "https://www.youtube.com/watch?v=$videoId" else rawUriString
@@ -300,13 +300,15 @@ internal fun AudioTrack.toSearchMetadata(): TrackSearchMetadata {
     )
 }
 
+fun hasSearchableQueryContent(query: String): Boolean = normalizeSearchText(query).isNotEmpty()
+
 /**
  * Calculates a relevance score for a track given a search query.
  * Higher score = higher priority in search results.
  * Negative score = non-relevant (does not match title or artist).
  */
 fun AudioTrack.calculateSearchRelevanceScore(query: String): Int {
-    if (query.isBlank()) return -1
+    if (!hasSearchableQueryContent(query)) return -1
     val metadata = toSearchMetadata()
     return calculateSearchRelevanceScoreWithMetadata(query, metadata)
 }
@@ -315,6 +317,7 @@ internal fun calculateSearchRelevanceScoreWithMetadata(
     query: String,
     metadata: TrackSearchMetadata
 ): Int {
+    if (!hasSearchableQueryContent(query)) return -1
     if (metadata.normalizedTitle.isEmpty() && metadata.normalizedArtist.isEmpty()) return -1
 
     val nativeScore = calculateSingleQueryRelevanceWithMetadata(query, metadata)
@@ -370,7 +373,7 @@ private fun calculateSingleQueryRelevanceWithMetadata(
     metadata: TrackSearchMetadata
 ): Int {
     val normalizedQuery = normalizeSearchText(query)
-    if (normalizedQuery.isEmpty()) return 0
+    if (normalizedQuery.isEmpty()) return -1
 
     val (normalizedTitle, cleanedTitle, normalizedArtist, titleTokens, artistTokens, compactTitle, compactArtist) = metadata
 

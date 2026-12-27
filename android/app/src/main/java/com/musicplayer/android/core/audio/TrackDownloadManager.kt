@@ -2,6 +2,7 @@ package com.musicplayer.android.core.audio
 
 import android.app.DownloadManager
 import android.app.RecoverableSecurityException
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -15,6 +16,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import com.musicplayer.android.core.database.CachedTrackEntity
+import com.musicplayer.android.core.network.BoundedHttpReader
 import com.musicplayer.android.core.network.NetworkClient
 import com.musicplayer.android.core.network.ServerConfig
 import kotlinx.coroutines.CancellationException
@@ -26,30 +28,30 @@ import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.URI
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
 
 /**
  * Downloads audio tracks directly into private application storage or device public storage
  * (Environment.DIRECTORY_MUSIC / ExternalFilesDir) with fast chunked range fetching
  * to avoid Google Video CDN playback rate throttling.
- *
- * Implements:
- * - Direct device downloading with clean "Artist - Title.mp3" naming
- * - Resolves all sources (YouTube, SoundCloud, Direct, Jamendo, Audius)
- * - Anti-throttle chunked Range requests for YouTube streams
- * - MediaScanner registration for immediate visibility in system music apps
- * - System DownloadManager enqueue fallback
- * - Content-Type validation and file size limits (50 KB min, 150 MB max)
- * - Cancellation support & .tmp cleanup
  */
 object TrackDownloadManager {
     private const val TAG = "TrackDownloadManager"
     private const val OFFLINE_FOLDER = "offline_tracks"
     private const val OFFLINE_COVERS_FOLDER = "offline_covers"
+    private const val APP_TMP_PREFIX = ".mp_dl_"
+    private const val MAX_ARTWORK_BYTES = 10L * 1024L * 1024L // 10 MB
     private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
     private val YT_THUMB_ID_REGEX = Regex("""https?://i\d*\.ytimg\.com/vi(?:_webp)?/([^/?]+)/""", RegexOption.IGNORE_CASE)
+    private val CONTENT_RANGE_REGEX = Regex("""^bytes\s+(\d+)-(\d+)/(\d+|\*)$""", RegexOption.IGNORE_CASE)
+    private val REPLACED_ID3_FRAMES = setOf("TIT2", "TPE1", "APIC")
+    private val activeTempFiles: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     const val MAX_FILE_SIZE_BYTES = 150L * 1024 * 1024 // 150 MB
     const val MIN_FILE_SIZE_BYTES = 50L * 1024 // 50 KB minimum for valid audio
 
@@ -78,7 +80,7 @@ object TrackDownloadManager {
 
     /**
      * Resolves the best writable device directory for saving user music tracks.
-     * Tries public Environment.DIRECTORY_MUSIC first, falls back to external app files dir.
+     * Tries public Environment.DIRECTORY_MUSIC first on pre-Q, falls back to external app files dir.
      */
     fun getDeviceMusicDirectory(context: Context): File {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -101,17 +103,40 @@ object TrackDownloadManager {
         return getOfflineTracksDirectory(context)
     }
 
+    internal fun registerActiveTempFile(file: File): String {
+        val key = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+        activeTempFiles.add(key)
+        return key
+    }
+
+    internal fun unregisterActiveTempFile(key: String) {
+        activeTempFiles.remove(key)
+    }
+
+    internal fun cleanupOrphanTempFilesInDir(dir: File) {
+        if (!dir.exists() || !dir.isDirectory) return
+        dir.listFiles { _, name ->
+            name.startsWith(APP_TMP_PREFIX) && name.endsWith(".tmp")
+        }?.forEach { file ->
+            val key = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+            if (key !in activeTempFiles) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
     /**
-     * Cleans up orphaned .tmp files left over from cancelled or crashed downloads.
+     * Cleans up orphaned app-owned .tmp files left over from cancelled or crashed downloads,
+     * never touching active downloads or unrelated foreign .tmp files.
      */
     fun cleanupOrphanTempFiles(context: Context) {
         try {
             val privateDir = getOfflineTracksDirectory(context)
-            privateDir.listFiles { _, name -> name.endsWith(".tmp") }?.forEach { it.delete() }
+            cleanupOrphanTempFilesInDir(privateDir)
 
             val deviceDir = getDeviceMusicDirectory(context)
             if (deviceDir != privateDir) {
-                deviceDir.listFiles { _, name -> name.endsWith(".tmp") }?.forEach { it.delete() }
+                cleanupOrphanTempFilesInDir(deviceDir)
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error cleaning up temp files", e)
@@ -119,11 +144,30 @@ object TrackDownloadManager {
     }
 
     /**
-     * Resolves the direct audio stream URL for any supported music source:
-     * - YouTube: extracts video ID and calls YouTubeExtractorService
-     * - SoundCloud: resolves via ServerConfig.resolveSoundCloudStreamUrl
-     * - Jamendo: resolves via ServerConfig.resolveJamendoStreamUrl
-     * - Audius / Direct: resolves via ServerConfig or returns raw audioUrl
+     * Parses and validates an HTTP 206 `Content-Range` header against the requested start offset
+     * and expected total length. Returns the byte range on success or `null` on mismatch/invalid header.
+     */
+    internal fun parseAndValidateContentRange(
+        header: String?,
+        expectedStart: Long,
+        expectedTotal: Long
+    ): LongRange? {
+        if (header.isNullOrBlank()) return null
+        val match = CONTENT_RANGE_REGEX.matchEntire(header.trim()) ?: return null
+        val start = match.groupValues[1].toLongOrNull() ?: return null
+        val end = match.groupValues[2].toLongOrNull() ?: return null
+        val totalToken = match.groupValues[3]
+        if (start != expectedStart || end < start) return null
+        if (totalToken != "*") {
+            val total = totalToken.toLongOrNull() ?: return null
+            if (end >= total) return null
+            if (expectedTotal > 0L && total != expectedTotal) return null
+        }
+        return start..end
+    }
+
+    /**
+     * Resolves the direct audio stream URL for any supported music source.
      */
     suspend fun resolveDirectStreamUrl(
         track: AudioTrack,
@@ -170,10 +214,19 @@ object TrackDownloadManager {
         }
     }
 
+    private fun findExistingDownloadedVariant(dir: File, artist: String, title: String, trackId: String): File? {
+        val knownExtensions = listOf(".mp3", ".m4a", ".webm", ".ogg", ".flac", ".wav")
+        for (ext in knownExtensions) {
+            val candidate = File(dir, buildUniqueTrackFileName(artist, title, trackId, ext))
+            if (isValidAudioFile(candidate)) {
+                return candidate
+            }
+        }
+        return null
+    }
+
     /**
-     * Downloads an audio track from ANY source directly onto the user's device storage
-     * (e.g. /Music/Artist - Title.mp3), bypassing Google Video CDN throttle with chunked streaming,
-     * registers with MediaScanner for system music apps, and returns the downloaded File.
+     * Downloads an audio track from ANY source directly onto the user's device storage.
      */
     suspend fun downloadTrackToDevice(
         context: Context,
@@ -186,18 +239,16 @@ object TrackDownloadManager {
             return@withContext null
         }
 
-        // Clean & sanitize file name
-        val targetFileName = buildSafeTrackFileName(track.artist, track.title, track.id)
-
         val targetDir = getDeviceMusicDirectory(context)
-        val targetFile = File(targetDir, targetFileName)
-        val tempFile = File(targetDir, "$targetFileName.${System.nanoTime()}.tmp")
-
-        if (targetFile.exists() && targetFile.length() >= MIN_FILE_SIZE_BYTES) {
-            Log.d(TAG, "Track already exists on device: ${targetFile.absolutePath}")
+        findExistingDownloadedVariant(targetDir, track.artist, track.title, track.id)?.let { existing ->
+            Log.d(TAG, "Track already exists on device: ${existing.absolutePath}")
             onProgress?.invoke(100)
-            return@withContext targetFile
+            return@withContext existing
         }
+
+        val baseUniqueName = buildUniqueTrackFileName(track.artist, track.title, track.id, ".download")
+        val tempFile = File(targetDir, "$APP_TMP_PREFIX${baseUniqueName}.${System.nanoTime()}.tmp")
+        val activeKey = registerActiveTempFile(tempFile)
 
         var directStreamUrl = resolveDirectStreamUrl(track, backendBaseUrl)
         if (directStreamUrl.isNullOrBlank()) {
@@ -206,6 +257,7 @@ object TrackDownloadManager {
             directStreamUrl = resolveDirectStreamUrl(track, backendBaseUrl)
         }
         if (directStreamUrl.isNullOrBlank()) {
+            unregisterActiveTempFile(activeKey)
             Log.e(TAG, "Failed to resolve stream URL for track: ${track.id}")
             return@withContext null
         }
@@ -217,7 +269,6 @@ object TrackDownloadManager {
         var output: FileOutputStream? = null
 
         try {
-            // Check if chunked Range downloading is viable (for fast YouTube CDN download)
             var totalContentLength = -1L
             var supportsRange = false
 
@@ -225,26 +276,26 @@ object TrackDownloadManager {
                 val headReq = Request.Builder()
                     .url(directStreamUrl)
                     .head()
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                    .header("User-Agent", USER_AGENT)
                     .build()
-                val headResp = client.newCall(headReq).execute()
-                if (headResp.isSuccessful) {
-                    val clHeader = headResp.header("Content-Length")?.toLongOrNull()
-                    if (clHeader != null && clHeader in (MIN_FILE_SIZE_BYTES..MAX_FILE_SIZE_BYTES)) {
-                        totalContentLength = clHeader
-                        supportsRange = headResp.header("Accept-Ranges")?.contains("bytes") == true || isYouTube
+                client.newCall(headReq).execute().use { headResp ->
+                    if (headResp.isSuccessful) {
+                        val clHeader = headResp.header("Content-Length")?.toLongOrNull()
+                        if (clHeader != null && clHeader in (MIN_FILE_SIZE_BYTES..MAX_FILE_SIZE_BYTES)) {
+                            totalContentLength = clHeader
+                            supportsRange = headResp.header("Accept-Ranges")?.contains("bytes") == true || isYouTube
+                        }
                     }
                 }
-                headResp.close()
             } catch (e: Exception) {
                 Log.d(TAG, "HEAD request check skipped: ${e.message}")
             }
 
-            output = FileOutputStream(tempFile)
+            output = FileOutputStream(tempFile, false)
 
             // Fast chunked mode for YouTube (1MB chunks bypasses rate limiting)
             if (isYouTube && supportsRange && totalContentLength > 0) {
-                Log.d(TAG, "Downloading with anti-throttle Range chunks for $targetFileName (Total: $totalContentLength bytes)")
+                Log.d(TAG, "Downloading with anti-throttle Range chunks for $baseUniqueName (Total: $totalContentLength bytes)")
                 val chunkSize = 1024 * 1024L // 1 MB
                 var bytesDownloaded = 0L
 
@@ -253,51 +304,101 @@ object TrackDownloadManager {
                     val rangeReq = Request.Builder()
                         .url(directStreamUrl)
                         .header("Range", "bytes=$bytesDownloaded-$endByte")
-                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                        .header("User-Agent", USER_AGENT)
                         .build()
 
-                    val chunkBytes = client.newCall(rangeReq).execute().use { resp ->
-                        if (!resp.isSuccessful && resp.code != 206) {
-                            throw IllegalStateException("Range request failed with HTTP ${resp.code}")
-                        }
-                        val stream = resp.body?.byteStream() ?: throw IllegalStateException("Empty chunk stream")
-                        val buffer = ByteArray(32768)
-                        var read: Int
-                        var readInChunk = 0L
-                        stream.use { s ->
-                            while (s.read(buffer).also { read = it } != -1) {
-                                if (!coroutineContext.isActive) {
-                                    tempFile.delete()
-                                    return@withContext null
+                    val completedByFull200 = client.newCall(rangeReq).execute().use { resp ->
+                        val body = resp.body ?: throw IllegalStateException("Empty chunk body")
+                        when (resp.code) {
+                            206 -> {
+                                val validatedRange = parseAndValidateContentRange(
+                                    header = resp.header("Content-Range"),
+                                    expectedStart = bytesDownloaded,
+                                    expectedTotal = totalContentLength
+                                ) ?: throw IllegalStateException(
+                                    "Invalid Content-Range header: ${resp.header("Content-Range")}"
+                                )
+                                val maxChunkBytes = (validatedRange.last - validatedRange.first + 1L)
+                                    .coerceAtMost(MAX_FILE_SIZE_BYTES - bytesDownloaded)
+                                val buffer = ByteArray(32768)
+                                var read: Int
+                                var readInChunk = 0L
+                                body.byteStream().use { s ->
+                                    while (s.read(buffer).also { read = it } != -1) {
+                                        if (!coroutineContext.isActive) {
+                                            tempFile.delete()
+                                            return@withContext null
+                                        }
+                                        if (readInChunk + read > maxChunkBytes) {
+                                            throw IllegalStateException("Range chunk exceeded declared Content-Range")
+                                        }
+                                        output?.write(buffer, 0, read)
+                                        bytesDownloaded += read
+                                        readInChunk += read
+                                    }
                                 }
-                                output?.write(buffer, 0, read)
-                                bytesDownloaded += read
-                                readInChunk += read
+                                if (readInChunk == 0L) {
+                                    throw IllegalStateException("Empty range chunk")
+                                }
+                                false
                             }
+                            200 -> {
+                                // Server ignored Range header; restart cleanly from offset 0 instead of appending duplicate bytes
+                                val fullLength = body.contentLength().takeIf { it > 0L } ?: totalContentLength
+                                if (fullLength > MAX_FILE_SIZE_BYTES) {
+                                    throw IllegalStateException("Full response exceeds max file size: $fullLength")
+                                }
+                                if (bytesDownloaded > 0L) {
+                                    output?.close()
+                                    output = FileOutputStream(tempFile, false)
+                                    bytesDownloaded = 0L
+                                }
+                                val buffer = ByteArray(65536)
+                                var read: Int
+                                body.byteStream().use { s ->
+                                    while (s.read(buffer).also { read = it } != -1) {
+                                        if (!coroutineContext.isActive) {
+                                            tempFile.delete()
+                                            return@withContext null
+                                        }
+                                        if (bytesDownloaded + read > MAX_FILE_SIZE_BYTES) {
+                                            throw IllegalStateException("Downloaded stream exceeded max file size")
+                                        }
+                                        output?.write(buffer, 0, read)
+                                        bytesDownloaded += read
+                                        if (fullLength > 0L && onProgress != null) {
+                                            onProgress(((bytesDownloaded * 100) / fullLength).toInt().coerceIn(0, 100))
+                                        }
+                                    }
+                                }
+                                totalContentLength = bytesDownloaded
+                                true
+                            }
+                            else -> throw IllegalStateException("Range request failed with HTTP ${resp.code}")
                         }
-                        readInChunk
                     }
 
-                    if (chunkBytes == 0L) {
-                        throw IllegalStateException("Empty range chunk")
-                    }
-
-                    val progress = ((bytesDownloaded * 100) / totalContentLength).toInt().coerceIn(0, 100)
+                    val progress = if (totalContentLength > 0L) {
+                        ((bytesDownloaded * 100) / totalContentLength).toInt().coerceIn(0, 100)
+                    } else 0
                     onProgress?.invoke(progress)
+
+                    if (completedByFull200) {
+                        break
+                    }
                 }
 
                 if (!coroutineContext.isActive || bytesDownloaded < totalContentLength) {
-                    output.close()
+                    output?.close()
                     output = null
                     tempFile.delete()
                     return@withContext null
                 }
             } else {
-                // High-performance streaming mode with large 64KB buffers
-                Log.d(TAG, "Downloading with streaming mode for $targetFileName")
+                Log.d(TAG, "Downloading with streaming mode for $baseUniqueName")
                 val request = Request.Builder()
                     .url(directStreamUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                    .header("User-Agent", USER_AGENT)
                     .header("Accept", "*/*")
                     .get()
                     .build()
@@ -365,16 +466,22 @@ object TrackDownloadManager {
                 return@withContext null
             }
 
-            if (tempFile.length() < MIN_FILE_SIZE_BYTES) {
-                Log.e(TAG, "Downloaded file too small: ${tempFile.length()} bytes")
+            val detected = detectAudioContainerOrNull(tempFile)
+            if (tempFile.length() < MIN_FILE_SIZE_BYTES || detected == null) {
+                Log.e(TAG, "Downloaded file is invalid or too small: ${tempFile.length()} bytes, detected=$detected")
                 tempFile.delete()
                 return@withContext null
+            }
+
+            val (_, detectedExt) = detected
+            val targetFile = File(targetDir, buildUniqueTrackFileName(track.artist, track.title, track.id, detectedExt))
+            if (targetFile.exists() && targetFile != tempFile) {
+                targetFile.delete()
             }
 
             if (tempFile.renameTo(targetFile)) {
                 Log.i(TAG, "Successfully downloaded track to device: ${targetFile.absolutePath} (${targetFile.length()} bytes)")
 
-                // Download cover art and embed ID3v2.3 metadata/cover into real MP3 files BEFORE MediaStore export
                 val localCoverUri = downloadArtworkToOfflineCache(context, track.id, track.artworkUrl)
                 val coverBytes = localCoverUri?.let { resolveLocalFileFromUriString(it) }
                     ?.takeIf { it.exists() && it.length() > 500L }
@@ -388,7 +495,6 @@ object TrackDownloadManager {
 
                 onProgress?.invoke(100)
 
-                // Register with Android MediaStore (or export to public Music on Android 10+)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     exportToPublicMediaStore(context, targetFile, track)
                 } else {
@@ -396,7 +502,7 @@ object TrackDownloadManager {
                         MediaScannerConnection.scanFile(
                             context,
                             arrayOf(targetFile.absolutePath),
-                            arrayOf("audio/mpeg", "audio/mp4", "audio/*")
+                            arrayOf(detected.first, "audio/*")
                         ) { path, uri ->
                             Log.d(TAG, "Indexed by Android MediaScanner: $path -> $uri")
                         }
@@ -419,29 +525,31 @@ object TrackDownloadManager {
             if (tempFile.exists()) tempFile.delete()
             null
         } finally {
-            try { input?.close() } catch (ignored: Exception) {}
-            try { output?.close() } catch (ignored: Exception) {}
+            try { input?.close() } catch (_: Exception) {}
+            try { output?.close() } catch (_: Exception) {}
+            unregisterActiveTempFile(activeKey)
         }
     }
 
-    internal fun detectAudioContainer(file: File): Pair<String, String> {
-        if (!file.exists() || file.length() < 12L) return "audio/mpeg" to ".mp3"
+    internal fun detectAudioContainerOrNull(file: File): Pair<String, String>? {
+        if (!file.exists() || file.length() < 12L) return null
         val header = ByteArray(12)
         val readCount = try {
             file.inputStream().use { it.read(header) }
         } catch (_: Exception) {
-            return "audio/mpeg" to ".mp3"
+            return null
         }
-        if (readCount < 8) return "audio/mpeg" to ".mp3"
+        if (readCount < 12) return null
+        val b0 = header[0].toInt() and 0xFF
+        val b1 = header[1].toInt() and 0xFF
+        val b2 = header[2].toInt() and 0xFF
+        val b3 = header[3].toInt() and 0xFF
         return when {
             header[4] == 'f'.code.toByte() &&
                 header[5] == 't'.code.toByte() &&
                 header[6] == 'y'.code.toByte() &&
                 header[7] == 'p'.code.toByte() -> "audio/mp4" to ".m4a"
-            (header[0].toInt() and 0xFF) == 0x1A &&
-                (header[1].toInt() and 0xFF) == 0x45 &&
-                (header[2].toInt() and 0xFF) == 0xDF &&
-                (header[3].toInt() and 0xFF) == 0xA3 -> "audio/webm" to ".webm"
+            b0 == 0x1A && b1 == 0x45 && b2 == 0xDF && b3 == 0xA3 -> "audio/webm" to ".webm"
             header[0] == 'O'.code.toByte() &&
                 header[1] == 'g'.code.toByte() &&
                 header[2] == 'g'.code.toByte() &&
@@ -453,19 +561,38 @@ object TrackDownloadManager {
             header[0] == 'R'.code.toByte() &&
                 header[1] == 'I'.code.toByte() &&
                 header[2] == 'F'.code.toByte() &&
-                header[3] == 'F'.code.toByte() -> "audio/wav" to ".wav"
-            else -> "audio/mpeg" to ".mp3"
+                header[3] == 'F'.code.toByte() &&
+                header[8] == 'W'.code.toByte() &&
+                header[9] == 'A'.code.toByte() &&
+                header[10] == 'V'.code.toByte() &&
+                header[11] == 'E'.code.toByte() -> "audio/wav" to ".wav"
+            header[0] == 'I'.code.toByte() &&
+                header[1] == 'D'.code.toByte() &&
+                header[2] == '3'.code.toByte() -> "audio/mpeg" to ".mp3"
+            b0 == 0xFF &&
+                (b1 and 0xE0) == 0xE0 &&
+                (b1 and 0x06) != 0 &&
+                (b2 and 0xF0) != 0xF0 -> "audio/mpeg" to ".mp3"
+            else -> null
         }
     }
 
-    /**
-     * Copies a downloaded audio file into public MediaStore Music/ on Android 10+
-     * so it is visible in the system Files app and third-party music players.
-     */
-    private fun exportToPublicMediaStore(context: Context, file: File, track: AudioTrack) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        val resolver = context.contentResolver
-        val (mimeType, _) = detectAudioContainer(file)
+    internal fun isValidAudioFile(file: File): Boolean {
+        return file.exists() &&
+            file.length() >= MIN_FILE_SIZE_BYTES &&
+            detectAudioContainerOrNull(file) != null
+    }
+
+    internal fun detectAudioContainer(file: File): Pair<String, String> {
+        return detectAudioContainerOrNull(file) ?: ("audio/mpeg" to ".mp3")
+    }
+
+    internal fun exportToMediaStore(
+        resolver: ContentResolver,
+        file: File,
+        track: AudioTrack
+    ): Uri? {
+        val (mimeType, _) = detectAudioContainerOrNull(file) ?: return null
         val values = ContentValues().apply {
             put(MediaStore.Audio.Media.DISPLAY_NAME, file.name)
             put(MediaStore.Audio.Media.TITLE, track.title.ifBlank { file.nameWithoutExtension })
@@ -479,9 +606,11 @@ object TrackDownloadManager {
             put(MediaStore.Audio.Media.IS_PENDING, 1)
         }
         var insertedUri: Uri? = null
-        try {
-            insertedUri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return
-            resolver.openOutputStream(insertedUri)?.use { out ->
+        return try {
+            insertedUri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+            val outStream = resolver.openOutputStream(insertedUri)
+                ?: throw IOException("openOutputStream returned null for $insertedUri")
+            outStream.use { out ->
                 file.inputStream().use { input ->
                     input.copyTo(out, bufferSize = 65536)
                 }
@@ -490,12 +619,19 @@ object TrackDownloadManager {
             values.put(MediaStore.Audio.Media.IS_PENDING, 0)
             resolver.update(insertedUri, values, null, null)
             Log.i(TAG, "Exported track to public MediaStore Music/: $insertedUri")
+            insertedUri
         } catch (e: Exception) {
             Log.w(TAG, "MediaStore export failed: ${e.message}")
             insertedUri?.let {
                 try { resolver.delete(it, null, null) } catch (_: Exception) {}
             }
+            null
         }
+    }
+
+    internal fun exportToPublicMediaStore(context: Context, file: File, track: AudioTrack): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return exportToMediaStore(context.contentResolver, file, track)
     }
 
     /**
@@ -507,9 +643,7 @@ object TrackDownloadManager {
         resolvedUrl: String
     ): Long {
         val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val safeArtist = track.artist.replace(Regex("""[\\/:*?"<>|]"""), "_").trim()
-        val safeTitle = track.title.replace(Regex("""[\\/:*?"<>|]"""), "_").trim()
-        val fileName = "$safeArtist - $safeTitle.mp3"
+        val fileName = buildUniqueTrackFileName(track.artist, track.title, track.id, ".mp3")
 
         val request = DownloadManager.Request(Uri.parse(resolvedUrl))
             .setTitle(track.title)
@@ -518,7 +652,7 @@ object TrackDownloadManager {
             .setAllowedOverMetered(true)
             .setAllowedOverRoaming(true)
             .setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC, fileName)
-            .addRequestHeader("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+            .addRequestHeader("User-Agent", USER_AGENT)
 
         return downloadManager.enqueue(request)
     }
@@ -536,18 +670,25 @@ object TrackDownloadManager {
         }
 
         val dir = getOfflineTracksDirectory(context)
-        val safeFileName = "${trackId.replace("[^a-zA-Z0-9_-]".toRegex(), "_")}.mp3"
-        val targetFile = File(dir, safeFileName)
-        val tempFile = File(dir, "$safeFileName.${System.nanoTime()}.tmp")
-
-        if (targetFile.exists() && targetFile.length() >= MIN_FILE_SIZE_BYTES) {
-            return@withContext targetFile
+        val safeBase = trackId.replace("[^a-zA-Z0-9_-]".toRegex(), "_")
+        val knownExtensions = listOf(".mp3", ".m4a", ".webm", ".ogg", ".flac", ".wav")
+        for (ext in knownExtensions) {
+            val existing = File(dir, "$safeBase$ext")
+            if (isValidAudioFile(existing)) {
+                return@withContext existing
+            }
         }
+
+        val tempFile = File(dir, "$APP_TMP_PREFIX${safeBase}.${System.nanoTime()}.tmp")
+        val activeKey = registerActiveTempFile(tempFile)
 
         val videoId = YouTubeExtractorService.extractVideoIdFromUrl(audioUrl)
             ?: trackId.takeIf { it.startsWith("youtube_") }?.removePrefix("youtube_")
         val effectiveDownloadUrl = if (!videoId.isNullOrBlank()) {
-            YouTubeExtractorService.resolveAudioStreamUrlSync(videoId) ?: return@withContext null
+            YouTubeExtractorService.resolveAudioStreamUrlSync(videoId) ?: run {
+                unregisterActiveTempFile(activeKey)
+                return@withContext null
+            }
         } else {
             audioUrl
         }
@@ -555,7 +696,7 @@ object TrackDownloadManager {
         val client = NetworkClient.getExternalOkHttpClient(context)
         val request = Request.Builder()
             .url(effectiveDownloadUrl)
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+            .header("User-Agent", USER_AGENT)
             .get()
             .build()
 
@@ -585,7 +726,7 @@ object TrackDownloadManager {
                 output = FileOutputStream(tempFile)
 
                 val buffer = ByteArray(32768)
-                var totalBytes: Long = 0
+                var totalBytes = 0L
                 var bytesRead: Int
 
                 while (input!!.read(buffer).also { bytesRead = it } != -1) {
@@ -615,11 +756,14 @@ object TrackDownloadManager {
             input?.close()
             input = null
 
-            if (tempFile.length() < MIN_FILE_SIZE_BYTES) {
+            val detected = detectAudioContainerOrNull(tempFile)
+            if (tempFile.length() < MIN_FILE_SIZE_BYTES || detected == null) {
                 tempFile.delete()
                 return@withContext null
             }
 
+            val targetFile = File(dir, "$safeBase${detected.second}")
+            if (targetFile.exists()) targetFile.delete()
             if (tempFile.renameTo(targetFile)) {
                 targetFile
             } else {
@@ -634,8 +778,9 @@ object TrackDownloadManager {
             if (tempFile.exists()) tempFile.delete()
             null
         } finally {
-            try { input?.close() } catch (ignored: Exception) {}
-            try { output?.close() } catch (ignored: Exception) {}
+            try { input?.close() } catch (_: Exception) {}
+            try { output?.close() } catch (_: Exception) {}
+            unregisterActiveTempFile(activeKey)
         }
     }
 
@@ -646,8 +791,7 @@ object TrackDownloadManager {
     }
 
     /**
-     * Builds the canonical `.mp3` file name used both when downloading to device storage
-     * and when matching exported MediaStore entries back to [CachedTrackEntity].
+     * Builds the canonical `.mp3` file name (legacy helper preserved for backward compatibility).
      */
     fun buildSafeTrackFileName(artist: String, title: String, fallbackId: String): String {
         val safeArtist = artist.replace(Regex("""[\\/:*?"<>|]"""), "_").trim()
@@ -662,9 +806,49 @@ object TrackDownloadManager {
     }
 
     /**
-     * Returns true when a downloaded [CachedTrackEntity] corresponds to an on-device [AudioTrack]
-     * (either directly by track ID or by matching exported filename / artist + title).
+     * Builds a collision-resistant file name including a short deterministic hash of [trackId]
+     * and the actual detected container extension.
      */
+    fun buildUniqueTrackFileName(
+        artist: String,
+        title: String,
+        trackId: String,
+        extension: String = ".mp3"
+    ): String {
+        val safeArtist = artist.replace(Regex("""[\\/:*?"<>|]"""), "_").trim()
+        val safeTitle = title.replace(Regex("""[\\/:*?"<>|]"""), "_").trim()
+        val base = when {
+            safeArtist.isNotBlank() && safeTitle.isNotBlank() -> "$safeArtist - $safeTitle"
+            safeTitle.isNotBlank() -> safeTitle
+            safeArtist.isNotBlank() -> safeArtist
+            else -> trackId.replace(Regex("""[^a-zA-Z0-9_-]"""), "_")
+        }
+        val normalizedExt = if (extension.startsWith(".")) extension else ".$extension"
+        val idTag = if (trackId.isNotBlank()) {
+            val digest = MessageDigest.getInstance("SHA-256").digest(trackId.toByteArray(Charsets.UTF_8))
+            val hex = digest.take(4).joinToString("") { "%02x".format(it) }
+            " [$hex]"
+        } else {
+            ""
+        }
+        return "$base$idTag$normalizedExt"
+    }
+
+    internal fun escapeSqlLikePattern(raw: String): String {
+        return raw
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+    }
+
+    internal fun buildExactDisplayNameSelection(expectedFileName: String): Pair<String, Array<String>> {
+        return "${MediaStore.Audio.Media.DISPLAY_NAME} = ?" to arrayOf(expectedFileName)
+    }
+
+    private fun normalizeArtistForMatch(artist: String): String {
+        return artist.replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "").trim()
+    }
+
     private fun isUnknownArtistLabel(artist: String): Boolean {
         val norm = artist.trim().lowercase()
         return norm.isBlank() || norm == "<unknown>" || norm == "unknown" || norm == "unknown artist"
@@ -676,8 +860,8 @@ object TrackDownloadManager {
 
         val entityTitle = entity.title.trim()
         val trackTitle = track.title.trim()
-        val entityArtist = entity.artist.replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "").trim()
-        val trackArtist = track.artist.replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "").trim()
+        val entityArtist = normalizeArtistForMatch(entity.artist)
+        val trackArtist = normalizeArtistForMatch(track.artist)
         val durationsCompatible = entity.durationMs <= 0L ||
             track.durationMs <= 0L ||
             kotlin.math.abs(entity.durationMs - track.durationMs) <= 2_500L
@@ -695,24 +879,17 @@ object TrackDownloadManager {
             }
         }
 
-        if (entityTitle.isNotBlank() &&
+        // Strict artist + title match only; never match unrelated unknown-artist tracks by title + duration alone
+        return entityTitle.isNotBlank() &&
+            !isUnknownArtistLabel(entityArtist) &&
+            !isUnknownArtistLabel(trackArtist) &&
             entityTitle.equals(trackTitle, ignoreCase = true) &&
             entityArtist.equals(trackArtist, ignoreCase = true) &&
             durationsCompatible
-        ) {
-            return true
-        }
-
-        return entityTitle.isNotBlank() &&
-            entityTitle.equals(trackTitle, ignoreCase = true) &&
-            isUnknownArtistLabel(trackArtist) &&
-            entity.durationMs > 0L &&
-            track.durationMs > 0L &&
-            kotlin.math.abs(entity.durationMs - track.durationMs) <= 2_500L
     }
 
     /**
-     * Finds public MediaStore audio URIs corresponding to an app-downloaded [CachedTrackEntity].
+     * Finds public MediaStore audio URIs matching the exact filename of an app-downloaded [CachedTrackEntity].
      */
     fun findPublicMediaStoreUrisForEntity(context: Context, entity: CachedTrackEntity): List<Uri> {
         val resolver = context.contentResolver
@@ -720,13 +897,13 @@ object TrackDownloadManager {
             ?: buildSafeTrackFileName(entity.artist, entity.title, entity.id)
         val uris = mutableListOf<Uri>()
         try {
-            val baseNamePattern = "${File(expectedFileName).nameWithoutExtension}.%"
+            val (selection, selectionArgs) = buildExactDisplayNameSelection(expectedFileName)
             val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME)
             resolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 projection,
-                "${MediaStore.Audio.Media.DISPLAY_NAME} = ? OR ${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ?",
-                arrayOf(expectedFileName, baseNamePattern),
+                selection,
+                selectionArgs,
                 null
             )?.use { cursor ->
                 val idIdx = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
@@ -742,10 +919,6 @@ object TrackDownloadManager {
         return uris
     }
 
-    /**
-     * Attempts to delete a MediaStore content URI across Android API 26-34.
-     * On API 29-34 when permission is owned by another app, returns [UriDeleteOutcome.NeedsConsent].
-     */
     fun tryDeleteMediaUri(context: Context, uri: Uri): UriDeleteOutcome {
         val resolver = context.contentResolver
         return try {
@@ -787,25 +960,104 @@ object TrackDownloadManager {
         }
     }
 
-    /**
-     * Enriches a scanned MediaStore track with the matched downloaded [CachedTrackEntity]'s artwork
-     * so offline/YouTube covers are not overwritten by empty MediaStore content:// URIs.
-     */
+    class CachedArtworkIndex internal constructor(
+        private val byId: Map<String, List<CachedEntry>>,
+        private val byBaseName: Map<String, List<CachedEntry>>,
+        private val byTitleArtist: Map<Pair<String, String>, List<CachedEntry>>
+    ) {
+        internal data class CachedEntry(
+            val entity: CachedTrackEntity,
+            val usableArtworkUrl: String?
+        )
+
+        fun findMatch(local: AudioTrack): CachedTrackEntity? {
+            byId[local.id.lowercase()]?.firstOrNull()?.let { return it.entity }
+
+            val localSafeBase = File(buildSafeTrackFileName(local.artist, local.title, local.id))
+                .nameWithoutExtension
+                .lowercase()
+            if (localSafeBase.isNotBlank()) {
+                byBaseName[localSafeBase]?.firstOrNull { isDurationCompatible(it.entity.durationMs, local.durationMs) }
+                    ?.let { return it.entity }
+            }
+
+            val localTitleKey = local.title.trim().lowercase()
+            if (localTitleKey.isNotBlank()) {
+                byBaseName[localTitleKey]?.firstOrNull { isDurationCompatible(it.entity.durationMs, local.durationMs) }
+                    ?.let { return it.entity }
+            }
+
+            val artistKey = normalizeArtistForMatch(local.artist).lowercase()
+            if (localTitleKey.isNotBlank() && !isUnknownArtistLabel(artistKey)) {
+                byTitleArtist[localTitleKey to artistKey]
+                    ?.firstOrNull { isDurationCompatible(it.entity.durationMs, local.durationMs) }
+                    ?.let { return it.entity }
+            }
+            return null
+        }
+
+        fun enrich(local: AudioTrack): Pair<AudioTrack, Boolean> {
+            val matched = findMatch(local) ?: return local to false
+            val cachedEntry = byId[matched.id.lowercase()]?.firstOrNull()
+            val art = cachedEntry?.usableArtworkUrl
+            return if (art != null) {
+                local.copy(artworkUrl = art) to true
+            } else {
+                local to true
+            }
+        }
+
+        private fun isDurationCompatible(a: Long, b: Long): Boolean {
+            return a <= 0L || b <= 0L || kotlin.math.abs(a - b) <= 2_500L
+        }
+    }
+
+    fun buildCachedArtworkIndex(cachedEntities: List<CachedTrackEntity>): CachedArtworkIndex {
+        val byId = HashMap<String, MutableList<CachedArtworkIndex.CachedEntry>>()
+        val byBaseName = HashMap<String, MutableList<CachedArtworkIndex.CachedEntry>>()
+        val byTitleArtist = HashMap<Pair<String, String>, MutableList<CachedArtworkIndex.CachedEntry>>()
+
+        for (entity in cachedEntities) {
+            if (!entity.hasValidDownloadedFile()) continue
+            val rawArt = entity.artworkUrl?.takeIf { it.isNotBlank() }
+            val usableArt = if (rawArt != null && rawArt.startsWith("file://")) {
+                val exists = resolveLocalFileFromUriString(rawArt)?.let { it.exists() && it.length() > 500L } == true
+                if (exists) rawArt else null
+            } else {
+                rawArt
+            }
+            val entry = CachedArtworkIndex.CachedEntry(entity, usableArt)
+
+            byId.getOrPut(entity.id.lowercase()) { mutableListOf() }.add(entry)
+            val baseName = entity.localFilePath?.let { File(it).nameWithoutExtension.lowercase() }.orEmpty()
+            if (baseName.isNotBlank()) {
+                byBaseName.getOrPut(baseName) { mutableListOf() }.add(entry)
+            }
+            val titleKey = entity.title.trim().lowercase()
+            val artistKey = normalizeArtistForMatch(entity.artist).lowercase()
+            if (titleKey.isNotBlank() && !isUnknownArtistLabel(artistKey)) {
+                byTitleArtist.getOrPut(titleKey to artistKey) { mutableListOf() }.add(entry)
+            }
+        }
+
+        return CachedArtworkIndex(byId, byBaseName, byTitleArtist)
+    }
+
+    fun enrichLocalTracksWithCachedArtwork(
+        locals: List<AudioTrack>,
+        cachedEntities: List<CachedTrackEntity>
+    ): List<AudioTrack> {
+        if (locals.isEmpty() || cachedEntities.isEmpty()) return locals
+        val index = buildCachedArtworkIndex(cachedEntities)
+        return locals.map { index.enrich(it).first }
+    }
+
     fun enrichLocalTrackWithCachedArtwork(
         local: AudioTrack,
         cachedEntities: List<CachedTrackEntity>
     ): Pair<AudioTrack, Boolean> {
-        val matched = cachedEntities.firstOrNull { doesCachedEntityMatchLocalTrack(it, local) }
-            ?: return local to false
-        val cachedArtwork = matched.artworkUrl?.takeIf { it.isNotBlank() }
-        if (cachedArtwork != null) {
-            val isMissingFileUri = cachedArtwork.startsWith("file://") &&
-                (resolveLocalFileFromUriString(cachedArtwork)?.let { !it.exists() || it.length() <= 500L } == true)
-            if (!isMissingFileUri) {
-                return local.copy(artworkUrl = cachedArtwork) to true
-            }
-        }
-        return local to true
+        if (cachedEntities.isEmpty()) return local to false
+        return buildCachedArtworkIndex(cachedEntities).enrich(local)
     }
 
     internal fun resolveLocalFileFromUriString(uriStr: String): File? {
@@ -828,8 +1080,81 @@ object TrackDownloadManager {
     }
 
     /**
-     * Embeds ID3v2.3 UTF-16LE TIT2, TPE1, and optional JPEG APIC cover art ONLY into real MP3 files.
-     * Safely skips M4A (ftyp), WebM/MKV, OGG, FLAC, and WAV containers without altering them.
+     * Parses existing ID3v2.3 / ID3v2.4 frames (such as TALB, TYER, TCON, TRCK) so updating
+     * TIT2/TPE1/APIC never destroys existing metadata.
+     */
+    private fun copyPreservedId3Frames(
+        audioFile: File,
+        majorVersion: Int,
+        tagBodySize: Int,
+        out: ByteArrayOutputStream
+    ) {
+        if (majorVersion != 3 && majorVersion != 4) return
+        if (tagBodySize <= 0 || tagBodySize > 20 * 1024 * 1024) return
+        val tagBody = try {
+            audioFile.inputStream().use { input ->
+                var skipped = 0L
+                while (skipped < 10L) {
+                    val s = input.skip(10L - skipped)
+                    if (s <= 0L) {
+                        if (input.read() == -1) return
+                        skipped++
+                    } else {
+                        skipped += s
+                    }
+                }
+                val buf = ByteArray(tagBodySize)
+                var offset = 0
+                while (offset < tagBodySize) {
+                    val read = input.read(buf, offset, tagBodySize - offset)
+                    if (read <= 0) break
+                    offset += read
+                }
+                if (offset < tagBodySize) buf.copyOf(offset) else buf
+            }
+        } catch (_: Exception) {
+            return
+        }
+
+        var pos = 0
+        while (pos + 10 <= tagBody.size) {
+            // Zero padding reached
+            if (tagBody[pos].toInt() == 0 && tagBody[pos + 1].toInt() == 0 &&
+                tagBody[pos + 2].toInt() == 0 && tagBody[pos + 3].toInt() == 0
+            ) {
+                break
+            }
+            val frameId = String(tagBody, pos, 4, Charsets.ISO_8859_1)
+            val validId = frameId.all { it in 'A'..'Z' || it in '0'..'9' }
+            if (!validId) break
+
+            val frameSize = if (majorVersion == 4) {
+                ((tagBody[pos + 4].toInt() and 0x7F) shl 21) or
+                    ((tagBody[pos + 5].toInt() and 0x7F) shl 14) or
+                    ((tagBody[pos + 6].toInt() and 0x7F) shl 7) or
+                    (tagBody[pos + 7].toInt() and 0x7F)
+            } else {
+                ((tagBody[pos + 4].toInt() and 0xFF) shl 24) or
+                    ((tagBody[pos + 5].toInt() and 0xFF) shl 16) or
+                    ((tagBody[pos + 6].toInt() and 0xFF) shl 8) or
+                    (tagBody[pos + 7].toInt() and 0xFF)
+            }
+            if (frameSize < 0 || pos + 10 + frameSize > tagBody.size) break
+
+            if (frameId !in REPLACED_ID3_FRAMES) {
+                out.write(tagBody, pos, 4)
+                writeBigEndianInt(out, frameSize)
+                out.write(tagBody[pos + 8].toInt() and 0xFF)
+                out.write(tagBody[pos + 9].toInt() and 0xFF)
+                out.write(tagBody, pos + 10, frameSize)
+            }
+            pos += 10 + frameSize
+        }
+    }
+
+    /**
+     * Embeds ID3v2.3 UTF-16LE TIT2, TPE1, and optional JPEG APIC cover art ONLY into real MP3 files,
+     * preserving existing ID3 frames such as TALB, TYER, TCON, etc.
      */
     internal fun embedId3MetadataAndCoverIfMp3(
         audioFile: File,
@@ -847,7 +1172,6 @@ object TrackDownloadManager {
         }
         if (readCount < 12) return false
 
-        // Reject known non-MP3 container headers
         val isM4a = header[4] == 'f'.code.toByte() &&
             header[5] == 't'.code.toByte() &&
             header[6] == 'y'.code.toByte() &&
@@ -871,13 +1195,16 @@ object TrackDownloadManager {
             (header[1].toInt() and 0xE0) == 0xE0
         if (!hasId3 && !hasMpegSync) return false
 
-        val audioOffset = if (hasId3) {
-            val tagBodySize = ((header[6].toInt() and 0x7F) shl 21) or
+        val oldMajorVersion = if (hasId3) header[3].toInt() and 0xFF else 0
+        val oldTagBodySize = if (hasId3) {
+            ((header[6].toInt() and 0x7F) shl 21) or
                 ((header[7].toInt() and 0x7F) shl 14) or
                 ((header[8].toInt() and 0x7F) shl 7) or
                 (header[9].toInt() and 0x7F)
+        } else 0
+        val audioOffset = if (hasId3) {
             val hasFooter = (header[5].toInt() and 0x10) != 0
-            val totalTagSize = 10L + tagBodySize.toLong() + (if (hasFooter) 10L else 0L)
+            val totalTagSize = 10L + oldTagBodySize.toLong() + (if (hasFooter) 10L else 0L)
             if (totalTagSize >= audioFile.length()) return false
             totalTagSize
         } else {
@@ -885,6 +1212,9 @@ object TrackDownloadManager {
         }
 
         val framesStream = ByteArrayOutputStream()
+        if (hasId3 && oldTagBodySize > 0) {
+            copyPreservedId3Frames(audioFile, oldMajorVersion, oldTagBodySize, framesStream)
+        }
         if (title.isNotBlank()) {
             writeId3TextFrame(framesStream, "TIT2", title.trim())
         }
@@ -977,7 +1307,6 @@ object TrackDownloadManager {
 
     private fun writeId3ApicFrame(out: ByteArrayOutputStream, jpegBytes: ByteArray) {
         val mimeBytes = "image/jpeg".toByteArray(Charsets.ISO_8859_1)
-        // encoding(1) + mime + null(1) + pictureType(1) + emptyDescNull(1) + imageBytes
         val payloadSize = 1 + mimeBytes.size + 1 + 1 + 1 + jpegBytes.size
         out.write("APIC".toByteArray(Charsets.ISO_8859_1), 0, 4)
         writeBigEndianInt(out, payloadSize)
@@ -1020,7 +1349,23 @@ object TrackDownloadManager {
         return candidates.distinct()
     }
 
-    internal fun ensureJpegBytes(rawBytes: ByteArray): ByteArray {
+    private fun looksLikeTextPayload(bytes: ByteArray): Boolean {
+        val prefix = String(bytes, 0, minOf(bytes.size, 64), Charsets.US_ASCII).trimStart()
+        return prefix.startsWith("<") ||
+            prefix.startsWith("{") ||
+            prefix.startsWith("[") ||
+            prefix.startsWith("<!DOCTYPE", ignoreCase = true) ||
+            prefix.startsWith("http", ignoreCase = true)
+    }
+
+    /**
+     * Strictly validates or transcodes image bytes to JPEG.
+     * Never returns raw undecodable bytes (e.g., HTML error pages).
+     */
+    internal fun ensureJpegBytes(rawBytes: ByteArray): ByteArray? {
+        if (rawBytes.size <= 500 || looksLikeTextPayload(rawBytes)) {
+            return null
+        }
         if (rawBytes.size >= 3 &&
             (rawBytes[0].toInt() and 0xFF) == 0xFF &&
             (rawBytes[1].toInt() and 0xFF) == 0xD8 &&
@@ -1032,6 +1377,9 @@ object TrackDownloadManager {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return null
+            }
             var inSample = 1
             val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
             if (maxDim > 1024) {
@@ -1044,15 +1392,15 @@ object TrackDownloadManager {
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
-                ?: return rawBytes
+                ?: return null
             val out = ByteArrayOutputStream()
             if (bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)) {
                 out.toByteArray()
             } else {
-                rawBytes
+                null
             }
         } catch (_: Throwable) {
-            rawBytes
+            null
         } finally {
             bitmap?.recycle()
         }
@@ -1085,7 +1433,7 @@ object TrackDownloadManager {
                 val coversDir = getOfflineCoversDirectory(context)
                 val safeName = trackId.replace(Regex("[^a-zA-Z0-9_-]"), "_") + ".jpg"
                 val targetFile = File(coversDir, safeName)
-                val tmpFile = File(coversDir, "$safeName.${System.nanoTime()}.tmp")
+                val tmpFile = File(coversDir, "$APP_TMP_PREFIX$safeName.${System.nanoTime()}.tmp")
 
                 val client = NetworkClient.getExternalOkHttpClient(context)
 
@@ -1098,9 +1446,9 @@ object TrackDownloadManager {
                             .build()
                         client.newCall(req).execute().use { resp ->
                             if (!resp.isSuccessful) return@use
-                            val bytes = resp.body?.bytes() ?: return@use
-                            if (bytes.size <= 500) return@use
-                            val jpegBytes = ensureJpegBytes(bytes)
+                            val body = resp.body ?: return@use
+                            val bytes = BoundedHttpReader.readBytesLimited(body, MAX_ARTWORK_BYTES) ?: return@use
+                            val jpegBytes = ensureJpegBytes(bytes) ?: return@use
                             FileOutputStream(tmpFile).use { it.write(jpegBytes) }
                             if (tmpFile.exists() && tmpFile.length() > 500L) {
                                 if (!tmpFile.renameTo(targetFile)) {

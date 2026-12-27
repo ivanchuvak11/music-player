@@ -71,9 +71,9 @@ object LrcParser {
     fun parse(content: String): List<LyricsLine> {
         if (content.isBlank()) return emptyList()
 
-        val trimmedStart = content.trimStart()
-        if (looksLikeLyricsFile(trimmedStart)) {
-            val fromLyricsFile = parseLyricsFile(content)
+        val normalizedYamlCandidate = dedentYamlLines(content)
+        if (looksLikeLyricsFile(normalizedYamlCandidate)) {
+            val fromLyricsFile = parseLyricsFile(normalizedYamlCandidate)
             if (fromLyricsFile.isNotEmpty()) return fromLyricsFile
         }
 
@@ -86,9 +86,27 @@ object LrcParser {
         return parseLrc(content)
     }
 
-    private fun looksLikeLyricsFile(trimmedStart: String): Boolean =
-        trimmedStart.startsWith("lines:") ||
-            (trimmedStart.startsWith("version:") && trimmedStart.contains("\nlines:"))
+    private fun dedentYamlLines(content: String): String {
+        val lines = content.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        val minIndent = lines.asSequence()
+            .filter { it.isNotBlank() }
+            .map { line -> line.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) 0 else it } }
+            .minOrNull() ?: 0
+        if (minIndent <= 0) return lines.joinToString("\n")
+        return lines.joinToString("\n") { line ->
+            if (line.isBlank()) "" else if (line.length >= minIndent) line.substring(minIndent) else line.trimStart()
+        }
+    }
+
+    private fun looksLikeLyricsFile(dedentedContent: String): Boolean {
+        val firstHeaderLine = dedentedContent.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+            ?: return false
+        return firstHeaderLine.startsWith("lines:") ||
+            (firstHeaderLine.startsWith("version:") &&
+                dedentedContent.lineSequence().any { it.trim() == "lines:" })
+    }
 
     private fun parseLrc(lrcContent: String): List<LyricsLine> {
         val offsetMs = OFFSET_REGEX.find(lrcContent)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
@@ -683,6 +701,12 @@ object LrcParser {
                 low = mid + 1
             } else {
                 high = mid - 1
+            }
+        }
+        if (result >= 0) {
+            val endMs = lines[result].endTimestampMs
+            if (endMs != null && positionMs >= endMs) {
+                return -1
             }
         }
         return result

@@ -20,6 +20,12 @@ interface LocalPlaylistDao {
     @Query("DELETE FROM local_playlists WHERE id = :playlistId")
     suspend fun deletePlaylist(playlistId: Long)
 
+    @Query("DELETE FROM local_playlists WHERE id IN (:playlistIds)")
+    suspend fun deletePlaylistsByIds(playlistIds: List<Long>)
+
+    @Query("DELETE FROM local_playlists")
+    suspend fun clearAllPlaylists()
+
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId")
     suspend fun deleteTracksForPlaylist(playlistId: Long)
 

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using MusicPlayer.Api.Services;
 
 namespace MusicPlayer.Api.Controllers;
@@ -7,6 +8,7 @@ namespace MusicPlayer.Api.Controllers;
 [ApiController]
 [Route("api/covers")]
 [AllowAnonymous]
+[EnableRateLimiting("covers")]
 public class CoversController : ControllerBase
 {
     private readonly CoverService _coverService;
