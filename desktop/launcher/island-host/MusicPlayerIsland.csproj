@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>MusicPlayerIsland</AssemblyName>
+    <RootNamespace>MusicPlayerIsland</RootNamespace>
+    <ApplicationIcon>..\..\src-tauri\icons\icon.ico</ApplicationIcon>
+  </PropertyGroup>
+</Project>
