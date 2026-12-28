@@ -59,6 +59,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -3462,9 +3463,61 @@ class MainPlayerViewModel(
         }
     }
 
+    private suspend fun fetchCuratedTracks(
+        queries: List<String>,
+        matchTokens: List<String>,
+        isUkrainian: Boolean,
+        maxDurationMs: Long
+    ): List<AudioTrack> {
+        val activeQueries = queries.filter { it.isNotBlank() }.take(3)
+        if (activeQueries.isEmpty()) return emptyList()
+        val baseUrl = sessionManager.getBaseUrl()
+
+        val rawTracks = withContext(Dispatchers.IO) {
+            supervisorScope {
+                val ytDeferred = activeQueries.map { q ->
+                    async {
+                        runCatching {
+                            com.musicplayer.android.core.audio.YouTubeExtractorService
+                                .search(q, limit = 16)
+                                .map { it.toAudioTrack(baseUrl) }
+                        }.getOrElse { emptyList() }
+                    }
+                }
+                val ytTracks = ytDeferred.awaitAll().flatten()
+
+                val scTracks = if (ytTracks.size < 10) {
+                    val scDeferred = activeQueries.take(2).map { q ->
+                        async {
+                            runCatching {
+                                com.musicplayer.android.core.audio.SoundCloudExtractorService
+                                    .search(q, limit = 12)
+                                    .map { com.musicplayer.android.core.audio.UnifiedTrack.fromSoundCloud(it).toAudioTrack(baseUrl) }
+                            }.getOrElse { emptyList() }
+                        }
+                    }
+                    scDeferred.awaitAll().flatten()
+                } else {
+                    emptyList()
+                }
+
+                ytTracks + scTracks
+            }
+        }
+
+        val displayable = rawTracks.filter { com.musicplayer.android.core.audio.UnplayableTrackRegistry.isTrackDisplayable(it) }
+        return com.musicplayer.android.core.audio.CuratedMusicRepository.rankAndDeduplicateCuratedTracks(
+            tracks = displayable,
+            matchTokens = matchTokens,
+            isUkrainian = isUkrainian,
+            maxDurationMs = maxDurationMs
+        )
+    }
+
     /**
      * Plays a curated playlist. If tracks are already populated, starts playback immediately.
-     * Otherwise fetches tracks using YouTube search for the playlist topic and plays them.
+     * Otherwise fetches tracks using multi-query YouTube (+ SoundCloud fallback) search,
+     * filters junk/duplicates, ranks by relevance, and plays them.
      */
     fun playCuratedPlaylist(playlist: com.musicplayer.android.core.audio.CuratedPlaylist, startIndex: Int = 0) {
         viewModelScope.launch {
@@ -3472,13 +3525,16 @@ class MainPlayerViewModel(
                 playQueue(playlist.tracks, startIndex)
                 return@launch
             }
-            if (playlist.searchQuery.isNotBlank()) {
+            val queries = playlist.searchQueries.ifEmpty { listOfNotNull(playlist.searchQuery.takeIf { it.isNotBlank() }) }
+            if (queries.isNotEmpty()) {
                 _curatedTracksLoading.value = true
                 try {
-                    val dtoList = withContext(Dispatchers.IO) {
-                        com.musicplayer.android.core.audio.YouTubeExtractorService.search(playlist.searchQuery, limit = 40)
-                    }
-                    val tracks = dtoList.map { it.toAudioTrack(sessionManager.getBaseUrl()) }
+                    val tracks = fetchCuratedTracks(
+                        queries = queries,
+                        matchTokens = playlist.matchTokens,
+                        isUkrainian = playlist.isUkrainian,
+                        maxDurationMs = playlist.maxDurationMs
+                    )
                     if (tracks.isNotEmpty()) {
                         // Cache tracks in memory / state
                         _curatedPlaylists.value = _curatedPlaylists.value.map {
@@ -3502,10 +3558,13 @@ class MainPlayerViewModel(
         viewModelScope.launch {
             _curatedTracksLoading.value = true
             try {
-                val dtoList = withContext(Dispatchers.IO) {
-                    com.musicplayer.android.core.audio.YouTubeExtractorService.search(genre.searchQuery, limit = 40)
-                }
-                val tracks = dtoList.map { it.toAudioTrack(sessionManager.getBaseUrl()) }
+                val queries = genre.searchQueries.ifEmpty { listOfNotNull(genre.searchQuery.takeIf { it.isNotBlank() }) }
+                val tracks = fetchCuratedTracks(
+                    queries = queries,
+                    matchTokens = genre.matchTokens,
+                    isUkrainian = genre.isUkrainian,
+                    maxDurationMs = genre.maxDurationMs
+                )
                 if (tracks.isNotEmpty()) {
                     playQueue(tracks, 0)
                 }
@@ -3690,11 +3749,13 @@ class MainPlayerViewModel(
         _isLoadingOpenedPlaylist.value = true
         openPlaylistJob = viewModelScope.launch {
             try {
-                val dtoList = withContext(Dispatchers.IO) {
-                    com.musicplayer.android.core.audio.YouTubeExtractorService.search(playlist.searchQuery, limit = 40)
-                }
-                val tracks = dtoList.map { it.toAudioTrack(sessionManager.getBaseUrl()) }
-                    .filter { com.musicplayer.android.core.audio.UnplayableTrackRegistry.isTrackDisplayable(it) }
+                val queries = playlist.searchQueries.ifEmpty { listOfNotNull(playlist.searchQuery.takeIf { it.isNotBlank() }) }
+                val tracks = fetchCuratedTracks(
+                    queries = queries,
+                    matchTokens = playlist.matchTokens,
+                    isUkrainian = playlist.isUkrainian,
+                    maxDurationMs = playlist.maxDurationMs
+                )
                 if (tracks.isNotEmpty()) {
                     _curatedPlaylists.value = _curatedPlaylists.value.map {
                         if (it.id == playlist.id) it.copy(tracks = tracks) else it
@@ -3734,11 +3795,13 @@ class MainPlayerViewModel(
         _isLoadingOpenedPlaylist.value = true
         openPlaylistJob = viewModelScope.launch {
             try {
-                val dtoList = withContext(Dispatchers.IO) {
-                    com.musicplayer.android.core.audio.YouTubeExtractorService.search(genre.searchQuery, limit = 40)
-                }
-                val tracks = dtoList.map { it.toAudioTrack(sessionManager.getBaseUrl()) }
-                    .filter { com.musicplayer.android.core.audio.UnplayableTrackRegistry.isTrackDisplayable(it) }
+                val queries = genre.searchQueries.ifEmpty { listOfNotNull(genre.searchQuery.takeIf { it.isNotBlank() }) }
+                val tracks = fetchCuratedTracks(
+                    queries = queries,
+                    matchTokens = genre.matchTokens,
+                    isUkrainian = genre.isUkrainian,
+                    maxDurationMs = genre.maxDurationMs
+                )
                 if (tracks.isNotEmpty()) {
                     _openedPlaylistDetails.value = com.musicplayer.android.core.audio.ExternalPlaylistDetails(
                         summary = summary.copy(trackCount = tracks.size, artworkUrl = tracks.firstOrNull()?.artworkUrl),

@@ -230,7 +230,6 @@ export interface SmartSearchResponse {
   intent: SearchIntent;
   youtube: UnifiedTrack[];
   soundcloud: UnifiedTrack[];
-  audius: UnifiedTrack[];
   radio: UnifiedTrack[];
 }
 
@@ -251,10 +250,9 @@ export async function searchAllSources(q: string): Promise<SmartSearchResponse> 
       })
     : searchRadio(intent.radioQuery, 8);
 
-  const [yt, sc, au, rd] = await Promise.allSettled([
+  const [yt, sc, rd] = await Promise.allSettled([
     searchYouTube(intent.ytQuery, ytLimit),
     searchSoundCloud(intent.scQuery, scLimit),
-    searchAudius(intent.audiusQuery, 10),
     radioPromise,
   ]);
 
@@ -262,7 +260,6 @@ export async function searchAllSources(q: string): Promise<SmartSearchResponse> 
     intent,
     youtube: yt.status === 'fulfilled' ? yt.value : [],
     soundcloud: sc.status === 'fulfilled' ? sc.value : [],
-    audius: au.status === 'fulfilled' ? au.value : [],
     radio: rd.status === 'fulfilled' ? rd.value.map(mapRadioStationToTrack) : [],
   };
 }

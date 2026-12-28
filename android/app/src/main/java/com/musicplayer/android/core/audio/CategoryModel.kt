@@ -8,7 +8,11 @@ data class MusicGenre(
     val name: String,
     val searchQuery: String,
     val iconEmoji: String,
-    val gradientColors: List<Long>
+    val gradientColors: List<Long>,
+    val searchQueries: List<String> = if (searchQuery.isNotBlank()) listOf(searchQuery) else emptyList(),
+    val matchTokens: List<String> = emptyList(),
+    val maxDurationMs: Long = 9L * 60 * 1000,
+    val isUkrainian: Boolean = false
 )
 
 /**
@@ -31,5 +35,9 @@ data class CuratedPlaylist(
     val coverUrl: String? = null,
     val gradientColors: List<Long>,
     val tracks: List<AudioTrack> = emptyList(),
-    val searchQuery: String = ""
+    val searchQuery: String = "",
+    val searchQueries: List<String> = if (searchQuery.isNotBlank()) listOf(searchQuery) else emptyList(),
+    val matchTokens: List<String> = emptyList(),
+    val maxDurationMs: Long = 9L * 60 * 1000,
+    val isUkrainian: Boolean = false
 )

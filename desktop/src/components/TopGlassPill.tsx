@@ -49,7 +49,6 @@ const EMPTY_RESULTS: SmartSearchResponse = {
   intent: buildSearchIntent(''),
   youtube: [],
   soundcloud: [],
-  audius: [],
   radio: [],
 };
 
@@ -181,19 +180,18 @@ export const TopGlassPill: React.FC = () => {
       let res = await searchAllSources(trimmed);
       if (reqId !== searchReqIdRef.current) return;
 
-      const totalRaw = res.youtube.length + res.soundcloud.length + res.audius.length + res.radio.length;
+      const totalRaw = res.youtube.length + res.soundcloud.length + res.radio.length;
       const effectiveStrict = !res.intent.wantsMixOrLong;
       const rankedTotal =
         rankAndFilterTracks(res.youtube, res.intent, effectiveStrict).length +
         rankAndFilterTracks(res.soundcloud, res.intent, effectiveStrict).length +
-        rankAndFilterTracks(res.audius, res.intent, effectiveStrict).length +
         rankAndFilterTracks(res.radio, res.intent, false).length;
       const fix = suggestLayoutFix(trimmed);
       if ((totalRaw === 0 || rankedTotal === 0) && fix) {
         const retryRes = await searchAllSources(fix);
         if (reqId !== searchReqIdRef.current) return;
         const retryTotal =
-          retryRes.youtube.length + retryRes.soundcloud.length + retryRes.audius.length + retryRes.radio.length;
+          retryRes.youtube.length + retryRes.soundcloud.length + retryRes.radio.length;
         if (retryTotal > 0) {
           res = retryRes;
           setUsedFallbackQuery(fix);
@@ -228,15 +226,14 @@ export const TopGlassPill: React.FC = () => {
     const localRanked = localMatches.map((track) => ({ track, score: 80 }));
     const ytRanked = rankAndFilterTracks(results.youtube, intent, effectiveSongsOnly);
     const scRanked = rankAndFilterTracks(results.soundcloud, intent, effectiveSongsOnly);
-    const auRanked = rankAndFilterTracks(results.audius, intent, effectiveSongsOnly);
     const rdRanked = rankAndFilterTracks(results.radio, intent, false);
-    return { localRanked, ytRanked, scRanked, auRanked, rdRanked };
+    return { localRanked, ytRanked, scRanked, rdRanked };
   }, [results, localMatches, effectiveSongsOnly]);
 
   const allMerged = useMemo(
     () =>
       mergeRankedGroups(
-        [ranked.localRanked, ranked.ytRanked, ranked.scRanked, ranked.auRanked, ranked.rdRanked],
+        [ranked.localRanked, ranked.ytRanked, ranked.scRanked, ranked.rdRanked],
         36,
       ),
     [ranked],
@@ -246,7 +243,6 @@ export const TopGlassPill: React.FC = () => {
     if (filter === 'all') return allMerged;
     if (filter === 'youtube') return ranked.ytRanked.map((x) => x.track);
     if (filter === 'soundcloud') return ranked.scRanked.map((x) => x.track);
-    if (filter === 'audius') return ranked.auRanked.map((x) => x.track);
     if (filter === 'radio') return ranked.rdRanked.map((x) => x.track);
     if (filter === 'local') return localMatches;
     return [];
@@ -355,7 +351,6 @@ export const TopGlassPill: React.FC = () => {
                       ['all', 'Усі', allMerged.length],
                       ['youtube', 'YouTube', ranked.ytRanked.length],
                       ['soundcloud', 'SoundCloud', ranked.scRanked.length],
-                      ['audius', 'Audius', ranked.auRanked.length],
                       ['radio', 'Радіо', ranked.rdRanked.length],
                       ['local', 'Локальні', localMatches.length],
                     ] as const
@@ -455,7 +450,7 @@ export const TopGlassPill: React.FC = () => {
               {loading && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 8px', color: 'var(--text2)', fontSize: 13 }}>
                   <span className="spinner" />
-                  <span>Шукаємо в YouTube, SoundCloud, Audius і Радіо...</span>
+                  <span>Шукаємо в YouTube, SoundCloud і Радіо...</span>
                 </div>
               )}
 
