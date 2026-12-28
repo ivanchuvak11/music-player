@@ -470,6 +470,7 @@ object AudioEffectsManager {
         }
 
         val bandsMap = mutableMapOf<Short, Short>()
+        val isActive = _effectsState.value.isEnabled
         for (i in 0 until numBands) {
             val band = i.toShort()
             val targetLevel = levels.getOrElse(i) { 0.toShort() }
@@ -479,13 +480,15 @@ object AudioEffectsManager {
             } catch (e: Throwable) { }
         }
 
-        try {
-            bassBoost?.let {
-                if (it.strengthSupported) {
-                    it.setStrength(targetBassStrength)
+        if (isActive) {
+            try {
+                bassBoost?.let {
+                    if (it.strengthSupported) {
+                        it.setStrength(targetBassStrength)
+                    }
                 }
-            }
-        } catch (e: Throwable) { }
+            } catch (e: Throwable) { }
+        }
 
         _effectsState.value = _effectsState.value.copy(
             currentPreset = presetName,
@@ -498,14 +501,16 @@ object AudioEffectsManager {
     @Synchronized
     fun setBassBoost(strength: Short, context: Context? = null) {
         val clampedStrength = strength.coerceIn(0, 1000)
-        try {
-            bassBoost?.let {
-                if (it.strengthSupported) {
-                    it.setStrength(clampedStrength)
+        if (_effectsState.value.isEnabled) {
+            try {
+                bassBoost?.let {
+                    if (it.strengthSupported) {
+                        it.setStrength(clampedStrength)
+                    }
                 }
+            } catch (e: Throwable) {
+                e.printStackTrace()
             }
-        } catch (e: Throwable) {
-            e.printStackTrace()
         }
 
         _effectsState.value = _effectsState.value.copy(

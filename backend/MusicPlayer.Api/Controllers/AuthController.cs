@@ -207,7 +207,7 @@ public class AuthController : ControllerBase
             var storedToken = await _db.RefreshTokens
                 .AsNoTracking()
                 .Include(r => r.User)
-                .SingleOrDefaultAsync(r => r.Token == tokenHash || r.Token == tokenString);
+                .SingleOrDefaultAsync(r => r.Token == tokenHash);
 
             if (storedToken is null || !storedToken.IsActive)
             {
@@ -260,7 +260,7 @@ public class AuthController : ControllerBase
         {
             var storedToken = await _db.RefreshTokens
                 .Include(r => r.User)
-                .SingleOrDefaultAsync(r => r.Token == tokenHash || r.Token == tokenString);
+                .SingleOrDefaultAsync(r => r.Token == tokenHash);
 
             if (storedToken is null || !storedToken.IsActive)
             {
@@ -319,7 +319,7 @@ public class AuthController : ControllerBase
         {
             var now = DateTime.UtcNow;
             await _db.RefreshTokens
-                .Where(r => (r.Token == tokenHash || r.Token == tokenString) && r.RevokedAt == null)
+                .Where(r => (r.Token == tokenHash) && r.RevokedAt == null)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(r => r.RevokedAt, now));
         }
         else
@@ -329,7 +329,7 @@ public class AuthController : ControllerBase
             try
             {
                 var storedToken = await _db.RefreshTokens
-                    .SingleOrDefaultAsync(r => r.Token == tokenHash || r.Token == tokenString);
+                    .SingleOrDefaultAsync(r => r.Token == tokenHash);
 
                 if (storedToken is not null && storedToken.IsActive)
                 {

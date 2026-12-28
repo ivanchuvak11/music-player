@@ -34,7 +34,7 @@ import com.musicplayer.android.R
 import com.musicplayer.android.core.audio.AudioTrack
 import com.musicplayer.android.core.audio.MusicPlayerService
 import com.musicplayer.android.core.audio.PlaybackState
-import com.musicplayer.android.core.audio.TrackDownloadManager
+import com.musicplayer.android.core.download.TrackDownloadManager
 import com.musicplayer.android.core.database.AppDatabase
 import com.musicplayer.android.core.database.FavoriteTrackEntity
 import com.musicplayer.android.core.network.BoundedHttpReader
@@ -74,7 +74,14 @@ class MusicWidgetCardProvider : MusicWidgetProvider() {
  */
 class MusicWidgetActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        MusicWidgetProvider.handleInternalAction(context, intent.action)
+        if (intent.action == MusicWidgetProvider.ACTION_TOGGLE_LIKE) {
+            val pendingResult = goAsync()
+            MusicWidgetProvider.handleInternalAction(context, intent.action) {
+                runCatching { pendingResult.finish() }
+            }
+        } else {
+            MusicWidgetProvider.handleInternalAction(context, intent.action)
+        }
     }
 }
 
@@ -177,22 +184,45 @@ open class MusicWidgetProvider : AppWidgetProvider() {
         private const val MAX_WIDGET_ARTWORK_BYTES = 5L * 1024L * 1024L // 5 MB
         private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
-        internal fun handleInternalAction(context: Context, action: String?) {
+        internal fun handleInternalAction(
+            context: Context,
+            action: String?,
+            onComplete: (() -> Unit)? = null
+        ) {
             when (action) {
-                ACTION_PLAY_PAUSE -> sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_PLAY_PAUSE)
-                ACTION_NEXT -> sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_NEXT)
-                ACTION_PREV -> sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_PREV)
-                ACTION_TOGGLE_SHUFFLE -> sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_SHUFFLE)
-                ACTION_TOGGLE_REPEAT -> sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_REPEAT)
-                ACTION_TOGGLE_LIKE -> handleToggleLikeInternal(context)
+                ACTION_PLAY_PAUSE -> {
+                    sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_PLAY_PAUSE)
+                    onComplete?.invoke()
+                }
+                ACTION_NEXT -> {
+                    sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_NEXT)
+                    onComplete?.invoke()
+                }
+                ACTION_PREV -> {
+                    sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_PREV)
+                    onComplete?.invoke()
+                }
+                ACTION_TOGGLE_SHUFFLE -> {
+                    sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_SHUFFLE)
+                    onComplete?.invoke()
+                }
+                ACTION_TOGGLE_REPEAT -> {
+                    sendServiceActionInternal(context, MusicPlayerService.ACTION_WIDGET_REPEAT)
+                    onComplete?.invoke()
+                }
+                ACTION_TOGGLE_LIKE -> handleToggleLikeInternal(context, onComplete)
+                else -> onComplete?.invoke()
             }
         }
 
-        private fun handleToggleLikeInternal(context: Context) {
+        private fun handleToggleLikeInternal(context: Context, onComplete: (() -> Unit)? = null) {
             val appCtx = context.applicationContext
             val sp = appCtx.getSharedPreferences(PREFS_WIDGET, Context.MODE_PRIVATE)
-            val trackId = sp.getString(KEY_TRACK_ID, null) ?: return
-            if (trackId.isBlank()) return
+            val trackId = sp.getString(KEY_TRACK_ID, null)
+            if (trackId.isNullOrBlank()) {
+                onComplete?.invoke()
+                return
+            }
             val title = sp.getString(KEY_TITLE, "") ?: ""
             val artist = sp.getString(KEY_ARTIST, "") ?: ""
             val artwork = sp.getString(KEY_ARTWORK, null)
@@ -225,6 +255,8 @@ open class MusicWidgetProvider : AppWidgetProvider() {
                     }
                 } catch (_: Throwable) {
                     // Non-fatal
+                } finally {
+                    onComplete?.invoke()
                 }
             }
         }
@@ -917,24 +949,26 @@ open class MusicWidgetProvider : AppWidgetProvider() {
             val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xF5FFF8EE.toInt()
             }
+            val cx = size / 2f
+            val cy = size / 2f
             if (isLiveStream) {
-                // Radio broadcast waves
+                // Centered radio broadcast waves
                 val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     style = Paint.Style.STROKE
                     strokeWidth = 5.5f
                     strokeCap = Paint.Cap.ROUND
                     color = 0xF5FFF8EE.toInt()
                 }
-                canvas.drawCircle(80f, 80f, 10f, iconPaint)
-                canvas.drawArc(RectF(56f, 56f, 104f, 104f), -45f, 90f, false, wavePaint)
-                canvas.drawArc(RectF(56f, 56f, 104f, 104f), 135f, 90f, false, wavePaint)
-                canvas.drawArc(RectF(40f, 40f, 120f, 120f), -45f, 90f, false, wavePaint)
-                canvas.drawArc(RectF(40f, 40f, 120f, 120f), 135f, 90f, false, wavePaint)
+                canvas.drawCircle(cx, cy, 10f, iconPaint)
+                canvas.drawArc(RectF(cx - 24f, cy - 24f, cx + 24f, cy + 24f), -45f, 90f, false, wavePaint)
+                canvas.drawArc(RectF(cx - 24f, cy - 24f, cx + 24f, cy + 24f), 135f, 90f, false, wavePaint)
+                canvas.drawArc(RectF(cx - 40f, cy - 40f, cx + 40f, cy + 40f), -45f, 90f, false, wavePaint)
+                canvas.drawArc(RectF(cx - 40f, cy - 40f, cx + 40f, cy + 40f), 135f, 90f, false, wavePaint)
             } else {
                 // Centered bright musical note
-                canvas.drawCircle(64f, 106f, 13.5f, iconPaint)
-                canvas.drawRect(72f, 44f, 81f, 106f, iconPaint)
-                canvas.drawRoundRect(RectF(72f, 42f, 108f, 54f), 4f, 4f, iconPaint)
+                canvas.drawCircle(cx - 12f, cy + 22f, 13.5f, iconPaint)
+                canvas.drawRect(cx - 4f, cy - 34f, cx + 5f, cy + 22f, iconPaint)
+                canvas.drawRoundRect(RectF(cx - 4f, cy - 36f, cx + 32f, cy - 24f), 4f, 4f, iconPaint)
             }
             return out
         }

@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,15 +62,17 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.musicplayer.android.R
 import com.musicplayer.android.core.audio.AudioTrack
-import com.musicplayer.android.core.audio.ExternalPlaylistService
-import com.musicplayer.android.core.audio.ExternalPlaylistSource
-import com.musicplayer.android.core.audio.ExternalPlaylistSummary
+import com.musicplayer.android.core.online.ExternalPlaylistService
+import com.musicplayer.android.core.online.ExternalPlaylistSource
+import com.musicplayer.android.core.online.ExternalPlaylistSummary
 import com.musicplayer.android.core.audio.areTrackIdsEqual
 import com.musicplayer.android.core.viewmodel.MainPlayerViewModel
 import com.musicplayer.android.ui.components.TrackArtwork
 import com.musicplayer.android.ui.components.TrackItemRow
 import com.musicplayer.android.ui.components.rememberTactilePressScale
 import com.musicplayer.android.ui.theme.DarkRefTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 private data class YouTubePlaylistQuickTopic(
     val label: String,
@@ -102,19 +105,23 @@ fun ExternalPlaylistsDialog(
     val keyboard = LocalSoftwareKeyboardController.current
     val clipboard = LocalClipboardManager.current
 
-    val searchResults by viewModel.searchedExternalPlaylists.collectAsState()
-    val isSearching by viewModel.isSearchingExternalPlaylists.collectAsState()
-    val searchError by viewModel.externalPlaylistSearchError.collectAsState()
+    val searchResults by viewModel.searchedExternalPlaylists.collectAsStateWithLifecycle()
+    val isSearching by viewModel.isSearchingExternalPlaylists.collectAsStateWithLifecycle()
+    val searchError by viewModel.externalPlaylistSearchError.collectAsStateWithLifecycle()
 
-    val featuredYouTubePlaylists by viewModel.featuredYouTubePlaylists.collectAsState()
-    val isLoadingFeatured by viewModel.isLoadingFeaturedPlaylists.collectAsState()
+    val featuredYouTubePlaylists by viewModel.featuredYouTubePlaylists.collectAsStateWithLifecycle()
+    val isLoadingFeatured by viewModel.isLoadingFeaturedPlaylists.collectAsStateWithLifecycle()
 
-    val openedDetails by viewModel.openedPlaylistDetails.collectAsState()
-    val isLoadingOpened by viewModel.isLoadingOpenedPlaylist.collectAsState()
-    val openedError by viewModel.openedPlaylistError.collectAsState()
+    val openedDetails by viewModel.openedPlaylistDetails.collectAsStateWithLifecycle()
+    val isLoadingOpened by viewModel.isLoadingOpenedPlaylist.collectAsStateWithLifecycle()
+    val openedError by viewModel.openedPlaylistError.collectAsStateWithLifecycle()
 
-    val curatedPlaylists by viewModel.curatedPlaylists.collectAsState()
-    val playbackState by viewModel.playbackState.collectAsState()
+    val curatedPlaylists by viewModel.curatedPlaylists.collectAsStateWithLifecycle()
+    val activePlayback by remember(viewModel) {
+        viewModel.playbackState
+            .map { it.currentTrack?.id to it.isPlaying }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null to false)
 
     var queryInput by remember { mutableStateOf("") }
     var activeTopicLabel by remember { mutableStateOf<String?>(null) }
@@ -513,13 +520,13 @@ fun ExternalPlaylistsDialog(
                                         items = details.tracks,
                                         key = { idx, t -> "${details.summary.id}_${idx}_${t.id}" }
                                     ) { index, track ->
-                                        val isCurrent = areTrackIdsEqual(playbackState.currentTrack?.id, track.id)
+                                        val isCurrent = areTrackIdsEqual(activePlayback.first, track.id)
                                         TrackItemRow(
                                             track = track,
                                             onPlay = { viewModel.playQueue(details.tracks, index) },
                                             isFavorite = track.id in favoriteTrackIds,
                                             isCurrentTrack = isCurrent,
-                                            isPlayingThisTrack = isCurrent && playbackState.isPlaying,
+                                            isPlayingThisTrack = isCurrent && activePlayback.second,
                                             onToggleFavorite = { viewModel.toggleLocalFavorite(track) },
                                             onAddToPlaylist = { onAddTrackToPlaylist(track) },
                                             onPlaySimilar = { onPlaySimilar(track) }

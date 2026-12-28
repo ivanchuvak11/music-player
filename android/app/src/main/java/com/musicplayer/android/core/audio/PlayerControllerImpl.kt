@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.musicplayer.android.core.online.YouTubeExtractorService
 
 /**
  * Concrete implementation of PlayerController connecting to MusicPlayerService via MediaController.
@@ -465,6 +466,8 @@ class PlayerControllerImpl(
         fadeJob?.cancel()
         retryJob?.cancel()
         retryJob = null
+        deferredErrorJob?.cancel()
+        deferredErrorJob = null
         consecutiveErrors = 0
         pendingNetworkRecovery = false
         _playbackState.value = _playbackState.value.copy(isPlaying = false)
@@ -478,6 +481,8 @@ class PlayerControllerImpl(
         pendingNetworkRecovery = false
         retryJob?.cancel()
         retryJob = null
+        deferredErrorJob?.cancel()
+        deferredErrorJob = null
         val controller = mediaController ?: return
         if (controller.mediaItemCount > 0) {
             if (controller.hasNextMediaItem()) {
@@ -496,6 +501,8 @@ class PlayerControllerImpl(
         pendingNetworkRecovery = false
         retryJob?.cancel()
         retryJob = null
+        deferredErrorJob?.cancel()
+        deferredErrorJob = null
         val controller = mediaController ?: return
         if (controller.mediaItemCount > 0) {
             controller.seekToPreviousMediaItem()
@@ -519,6 +526,8 @@ class PlayerControllerImpl(
         currentQueue = tracks
         retryJob?.cancel()
         retryJob = null
+        deferredErrorJob?.cancel()
+        deferredErrorJob = null
         consecutiveErrors = 0
         pendingNetworkRecovery = false
         _playbackState.value = _playbackState.value.copy(errorMessage = null)
@@ -586,6 +595,8 @@ class PlayerControllerImpl(
 
     override fun playTrack(track: AudioTrack, startPositionMs: Long) {
         _playbackState.value = _playbackState.value.copy(errorMessage = null)
+        deferredErrorJob?.cancel()
+        deferredErrorJob = null
         consecutiveErrors = 0
         pendingNetworkRecovery = false
         if (startPositionMs > 0L) {
@@ -676,6 +687,8 @@ class PlayerControllerImpl(
             pendingNetworkRecovery = false
             retryJob?.cancel()
             retryJob = null
+            deferredErrorJob?.cancel()
+            deferredErrorJob = null
             if (controller.currentMediaItemIndex != index) {
                 controller.seekToDefaultPosition(index)
             }
@@ -757,6 +770,8 @@ class PlayerControllerImpl(
         fadeJob?.cancel()
         retryJob?.cancel()
         retryJob = null
+        deferredErrorJob?.cancel()
+        deferredErrorJob = null
         connectRetryJob?.cancel()
         connectRetryJob = null
         stopProgressTracker()

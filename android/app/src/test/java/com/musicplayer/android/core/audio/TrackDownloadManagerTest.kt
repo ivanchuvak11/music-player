@@ -9,6 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.sql.DriverManager
+import com.musicplayer.android.core.download.TrackDownloadManager
 
 class TrackDownloadManagerTest {
 

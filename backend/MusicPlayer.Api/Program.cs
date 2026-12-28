@@ -80,13 +80,13 @@ builder.Services.AddHttpClient<RadioBrowserService>(client =>
     client.DefaultRequestHeaders.UserAgent.ParseAdd(
         "MusicPlayerAndroid/1.0");
     client.Timeout = TimeSpan.FromSeconds(15);
-});
+}).ConfigurePrimaryHttpMessageHandler(UrlSafetyValidator.CreateSafeSocketsHttpHandler);
 
 builder.Services.AddHttpClient<AudiusService>(client =>
 {
     client.BaseAddress = new Uri("https://api.audius.co/v1/");
     client.Timeout = TimeSpan.FromSeconds(15);
-});
+}).ConfigurePrimaryHttpMessageHandler(UrlSafetyValidator.CreateSafeSocketsHttpHandler);
 
 builder.Services.AddHttpClient<SoundCloudService>(client =>
 {
@@ -94,31 +94,31 @@ builder.Services.AddHttpClient<SoundCloudService>(client =>
     client.DefaultRequestHeaders.UserAgent.ParseAdd(
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
     client.Timeout = TimeSpan.FromSeconds(20);
-});
+}).ConfigurePrimaryHttpMessageHandler(UrlSafetyValidator.CreateSafeSocketsHttpHandler);
 
 builder.Services.AddHttpClient("SoundCloudAuth", client =>
 {
     client.DefaultRequestHeaders.UserAgent.ParseAdd(
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
     client.Timeout = TimeSpan.FromSeconds(15);
-});
+}).ConfigurePrimaryHttpMessageHandler(UrlSafetyValidator.CreateSafeSocketsHttpHandler);
 
 builder.Services.AddHttpClient<JamendoService>(client =>
 {
     client.BaseAddress = new Uri("https://api.jamendo.com/v3.0/");
     client.Timeout = TimeSpan.FromSeconds(15);
-});
+}).ConfigurePrimaryHttpMessageHandler(UrlSafetyValidator.CreateSafeSocketsHttpHandler);
 
 builder.Services.AddHttpClient<YouTubeService>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(30);
-});
+}).ConfigurePrimaryHttpMessageHandler(UrlSafetyValidator.CreateSafeSocketsHttpHandler);
 
 builder.Services.AddHttpClient<CoverService>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(10);
     client.DefaultRequestHeaders.UserAgent.ParseAdd("MusicPlayerAndroid/1.0");
-});
+}).ConfigurePrimaryHttpMessageHandler(UrlSafetyValidator.CreateSafeSocketsHttpHandler);
 
 var redisConn = builder.Configuration.GetConnectionString("Redis") ?? "localhost:6379";
 var useRedisCache = false;
@@ -259,7 +259,10 @@ builder.Services.AddRateLimiter(options =>
 
 builder.Services.AddScoped<JwtService>();
 builder.Services.AddScoped<CacheService>();
+builder.Services.AddScoped<PlaylistService>();
+builder.Services.AddScoped<FavoriteService>();
 builder.Services.AddSingleton<SoundCloudTokenProvider>();
+builder.Services.AddSingleton<YouTubeCookieProvider>();
 
 var app = builder.Build();
 

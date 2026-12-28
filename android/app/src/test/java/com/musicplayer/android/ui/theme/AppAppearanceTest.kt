@@ -103,6 +103,36 @@ class AppAppearanceTest {
     }
 
     @Test
+    fun darkRefThemeCachesResolvedPaletteAndUpdatesWhenAppearanceChanges() {
+        try {
+            AppAppearanceStore.updateLive {
+                AppearanceSettings(
+                    backgroundArgb = 0xFF111216.toInt(),
+                    accentArgb = 0xFFE5955D.toInt(),
+                    dynamicArtworkAccent = false
+                )
+            }
+            val darkText1 = DarkRefTheme.TextPrimary
+            val darkText2 = DarkRefTheme.TextPrimary
+            assertEquals(darkText1, darkText2)
+            assertFalse(DarkRefTheme.isLightMode)
+
+            AppAppearanceStore.updateLive {
+                AppearanceSettings(
+                    backgroundArgb = 0xFFEFE6D8.toInt(),
+                    accentArgb = 0xFF3E7D77.toInt(),
+                    dynamicArtworkAccent = false
+                )
+            }
+            assertTrue(DarkRefTheme.isLightMode)
+            assertTrue(DarkRefTheme.TextPrimary != darkText1)
+            assertTrue(DarkRefTheme.contrastRatio(DarkRefTheme.TextPrimary, DarkRefTheme.BackgroundDark) >= 4.5f)
+        } finally {
+            AppAppearanceStore.updateLive { AppearanceSettings() }
+        }
+    }
+
+    @Test
     fun formatTrackDurationFormatsMinutesAndHoursWithUsLocale() {
         assertEquals("00:00", com.musicplayer.android.ui.components.formatTrackDuration(0L))
         assertEquals("01:05", com.musicplayer.android.ui.components.formatTrackDuration(65_000L))

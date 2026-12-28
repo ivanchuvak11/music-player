@@ -237,21 +237,24 @@ public class StatsController : ControllerBase
     public async Task<IActionResult> GetSystemReport([FromQuery] string? period = "week")
     {
         var adminEmailsRaw = _configuration?["Stats:AdminEmails"];
-        if (!string.IsNullOrWhiteSpace(adminEmailsRaw))
+        var allowedEmails = string.IsNullOrWhiteSpace(adminEmailsRaw)
+            ? Array.Empty<string>()
+            : adminEmailsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        if (allowedEmails.Length == 0)
         {
-            var allowedEmails = adminEmailsRaw
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var currentEmail = User.FindFirstValue(ClaimTypes.Email);
-            if (allowedEmails.Length > 0 &&
-                (string.IsNullOrWhiteSpace(currentEmail) ||
-                 !allowedEmails.Contains(currentEmail, StringComparer.OrdinalIgnoreCase)))
-            {
-                return Forbid();
-            }
+            return Forbid();
+        }
+
+        var currentEmail = User?.FindFirstValue(ClaimTypes.Email);
+        if (string.IsNullOrWhiteSpace(currentEmail) ||
+            !allowedEmails.Contains(currentEmail, StringComparer.OrdinalIgnoreCase))
+        {
+            return Forbid();
         }
 
         var (startDate, endDate, normalizedPeriod) = ResolvePeriod(period);
-        var periodStart = startDate ?? DateTime.MinValue;
+        var periodStart = startDate ?? DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc);
 
         // 1. Users (total + new in period in a single query)
         var userCounts = await _db.Users

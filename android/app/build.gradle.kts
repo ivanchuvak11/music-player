@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.jetbrains.kotlin.android)
@@ -23,7 +25,18 @@ android {
         resourceConfigurations += listOf("uk", "en")
     }
 
-    val releaseStoreFilePath = System.getenv("RELEASE_STORE_FILE") ?: (project.findProperty("RELEASE_STORE_FILE") as? String)
+    val keystoreProps = Properties().apply {
+        val propsFile = rootProject.file("keystore.properties")
+        if (propsFile.isFile) {
+            propsFile.inputStream().use { load(it) }
+        }
+    }
+    fun resolveSigningProp(name: String): String? =
+        System.getenv(name)?.takeIf { it.isNotBlank() }
+            ?: (project.findProperty(name) as? String)?.takeIf { it.isNotBlank() }
+            ?: keystoreProps.getProperty(name)?.takeIf { it.isNotBlank() }
+
+    val releaseStoreFilePath = resolveSigningProp("RELEASE_STORE_FILE")
     val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() && file(releaseStoreFilePath).exists()
     val allowDebugReleaseSigning = project.hasProperty("allowDebugReleaseSigning")
 
@@ -31,9 +44,9 @@ android {
         create("release") {
             if (hasReleaseSigning) {
                 storeFile = file(releaseStoreFilePath!!)
-                storePassword = System.getenv("RELEASE_STORE_PASSWORD") ?: (project.findProperty("RELEASE_STORE_PASSWORD") as? String ?: "")
-                keyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: (project.findProperty("RELEASE_KEY_ALIAS") as? String ?: "")
-                keyPassword = System.getenv("RELEASE_KEY_PASSWORD") ?: (project.findProperty("RELEASE_KEY_PASSWORD") as? String ?: "")
+                storePassword = resolveSigningProp("RELEASE_STORE_PASSWORD") ?: ""
+                keyAlias = resolveSigningProp("RELEASE_KEY_ALIAS") ?: ""
+                keyPassword = resolveSigningProp("RELEASE_KEY_PASSWORD") ?: ""
             } else if (allowDebugReleaseSigning) {
                 val debugKeystore = getByName("debug")
                 storeFile = debugKeystore.storeFile
@@ -96,6 +109,7 @@ android {
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
@@ -136,12 +150,12 @@ dependencies {
     implementation(libs.androidx.security.crypto)
 
     // Unit Testing
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.xerial:sqlite-jdbc:3.49.1.0")
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation(libs.junit)
+    testImplementation(libs.sqlite.jdbc)
+    testImplementation(libs.okhttp.mockwebserver)
 
     // NewPipeExtractor for direct client-side YouTube stream resolution
-    implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.5")
+    implementation(libs.newpipe.extractor)
 }
 
 gradle.taskGraph.whenReady {

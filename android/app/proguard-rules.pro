@@ -11,6 +11,11 @@
 
 # Audio Engine & Core Network Models
 -keep class com.musicplayer.android.core.audio.** { *; }
+-keep class com.musicplayer.android.core.lyrics.** { *; }
+-keep class com.musicplayer.android.core.search.** { *; }
+-keep class com.musicplayer.android.core.download.** { *; }
+-keep class com.musicplayer.android.core.online.** { *; }
+-keep class com.musicplayer.android.data.managers.** { *; }
 -keep class com.musicplayer.android.core.network.** { *; }
 
 # Kotlinx Serialization
@@ -48,6 +53,9 @@
 -dontwarn kotlinx.coroutines.**
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
+
+# Dependency Container
+-keep class com.musicplayer.android.di.** { *; }
 
 # Floating Overlay Pill
 -keep class com.musicplayer.android.core.overlay.** { *; }
