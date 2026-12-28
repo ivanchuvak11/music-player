@@ -1954,22 +1954,37 @@ class MainPlayerViewModel(
             delay(400L)
             try {
                 val trimmed = query.trim()
-                val resp = apiService.searchSoundCloudTracks(trimmed, limit)
-                if (resp.isSuccessful) {
-                    var tracks = resp.body().orEmpty()
-                    if (tracks.size < minOf(3, limit)) {
-                        val altQuery = com.musicplayer.android.core.audio.MultilingualSearchHelper
-                            .buildOnlineFallbackQueries(trimmed)
-                            .firstOrNull()
-                        if (!altQuery.isNullOrBlank()) {
+                var tracks = runCatching {
+                    com.musicplayer.android.core.audio.SoundCloudExtractorService.search(trimmed, limit)
+                }.getOrDefault(emptyList())
+                if (tracks.isEmpty()) {
+                    val resp = apiService.searchSoundCloudTracks(trimmed, limit)
+                    if (resp.isSuccessful) {
+                        tracks = resp.body().orEmpty()
+                    }
+                }
+                if (tracks.size < minOf(3, limit)) {
+                    val altQuery = com.musicplayer.android.core.audio.MultilingualSearchHelper
+                        .buildOnlineFallbackQueries(trimmed)
+                        .firstOrNull()
+                    if (!altQuery.isNullOrBlank()) {
+                        var altTracks = runCatching {
+                            com.musicplayer.android.core.audio.SoundCloudExtractorService.search(altQuery, limit)
+                        }.getOrDefault(emptyList())
+                        if (altTracks.isEmpty()) {
                             val altResp = runCatching { apiService.searchSoundCloudTracks(altQuery, limit) }.getOrNull()
                             if (altResp != null && altResp.isSuccessful) {
-                                tracks = (tracks + altResp.body().orEmpty())
-                                    .distinctBy { it.externalId }
-                                    .take(limit)
+                                altTracks = altResp.body().orEmpty()
                             }
                         }
+                        if (altTracks.isNotEmpty()) {
+                            tracks = (tracks + altTracks)
+                                .distinctBy { it.externalId }
+                                .take(limit)
+                        }
                     }
+                }
+                if (tracks.isNotEmpty()) {
                     _searchedSoundCloudTracks.value = tracks
                     _onlineSearchError.value = null
                 }
@@ -2012,12 +2027,18 @@ class MainPlayerViewModel(
 
                     val scDeferred = async(Dispatchers.IO) {
                         val list = mutableListOf<AudioTrack>()
-                        kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                        kotlinx.coroutines.withTimeoutOrNull(3500L) {
                             try {
-                                val scResp = apiService.searchSoundCloudTracks("Top Hits", 10)
-                                if (scResp.isSuccessful && !scResp.body().isNullOrEmpty()) {
-                                    list.addAll(scResp.body()!!.map { AudioTrack.fromSoundCloud(it, baseUrl) })
+                                val direct = com.musicplayer.android.core.audio.SoundCloudExtractorService.search("Top Hits", 10)
+                                if (direct.isNotEmpty()) {
+                                    list.addAll(direct.map { AudioTrack.fromSoundCloud(it, baseUrl) })
+                                } else {
+                                    val scResp = apiService.searchSoundCloudTracks("Top Hits", 10)
+                                    if (scResp.isSuccessful && !scResp.body().isNullOrEmpty()) {
+                                        list.addAll(scResp.body()!!.map { AudioTrack.fromSoundCloud(it, baseUrl) })
+                                    }
                                 }
+                                Unit
                             } catch (_: Exception) {
                             }
                         }

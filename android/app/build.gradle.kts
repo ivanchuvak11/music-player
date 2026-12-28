@@ -13,8 +13,8 @@ android {
         applicationId = "com.musicplayer.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 17
-        versionName = "1.1.3"
+        versionCode = 18
+        versionName = "1.1.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -62,6 +62,10 @@ android {
         unitTests.all { test ->
             if (project.findProperty("offlineTests")?.toString()?.toBoolean() == true) {
                 test.exclude("**/YouTubeExtractorServiceTest.class")
+            }
+            test.systemProperty("liveSoundCloudAudit", System.getProperty("liveSoundCloudAudit") ?: "false")
+            test.testLogging {
+                showStandardStreams = true
             }
         }
     }

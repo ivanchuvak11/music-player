@@ -51,7 +51,7 @@ public class CacheService
                 cancellationToken.ThrowIfCancellationRequested();
                 var freshValue = await factory();
 
-                if (freshValue is not null)
+                if (freshValue is not null && freshValue is not System.Collections.ICollection { Count: 0 })
                 {
                     await SetAsync(key, freshValue, absoluteExpiration, cancellationToken);
                 }

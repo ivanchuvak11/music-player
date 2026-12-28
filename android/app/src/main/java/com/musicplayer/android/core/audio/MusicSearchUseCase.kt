@@ -110,8 +110,32 @@ class MusicSearchUseCase(
     // ─── Per-source fetch helpers ──────────────────────────────────────────────
 
     private suspend fun fetchSoundCloud(query: String, limit: Int): Result<List<UnifiedTrack>> {
+        val trimmed = query.trim()
+        // 1. Primary: direct client-side SoundCloud API v2 search (avoids backend IP rate limits)
+        try {
+            val directResults = SoundCloudExtractorService.search(trimmed, limit)
+            if (directResults.isNotEmpty()) {
+                val tracks = directResults
+                    .filter { dto ->
+                        dto.externalId.isNotBlank() &&
+                            dto.title.isNotBlank() &&
+                            !UnplayableTrackRegistry.isUnavailablePlaceholderTitle(dto.title) &&
+                            (dto.durationMs == null || dto.durationMs <= 0L || dto.durationMs >= 15_000L) &&
+                            !UnplayableTrackRegistry.isUnplayable("soundcloud_${dto.externalId}")
+                    }
+                    .map { UnifiedTrack.fromSoundCloud(it) }
+                Log.d(TAG, "SoundCloud (direct): ${tracks.size} results")
+                return Result.success(tracks)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "SoundCloud direct search failed, falling back to backend: ${e.message}")
+        }
+
+        // 2. Fallback: backend proxy search
         return try {
-            val response = apiService.searchSoundCloudTracks(query.trim(), limit)
+            val response = apiService.searchSoundCloudTracks(trimmed, limit)
             if (response.isSuccessful) {
                 val body = response.body()
                 if (body.isNullOrEmpty()) {

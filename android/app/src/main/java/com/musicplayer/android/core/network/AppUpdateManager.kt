@@ -48,10 +48,10 @@ object AppUpdateManager {
     const val GITHUB_RELEASES_API = "https://api.github.com/repos/ivanchuvak11/music-player-android/releases/latest"
 
     val CURRENT_CHANGELOG_ITEMS: List<String> = listOf(
-        "Додано «Острівець» — компактний міні-плеєр поверх інших додатків із плавною морфінг-анімацією без ривків",
-        "Підтягування останнього треку й черги прямо в острівець та швидке приховування свайпом угору або ✕",
-        "Виправлено «Source error» на SoundCloud (автоматичний YouTube-fallback для HLS / .m3u8 потоків)",
-        "Зменшено споживання RAM (лінива ініціалізація YouTube-екстрактора, буфер ExoPlayer 2 МБ, менший кеш обкладинок) і виправлено краш на старті"
+        "Повністю переведено SoundCloud на пряме відтворення з пристрою (без 404/429 лімітів бекенда)",
+        "Автоматичний повний YouTube-трек замість 30-секундних Go+ прев'ю та FairPlay DRM (SAMPLE-AES)",
+        "Передзавантаження наступних SoundCloud-треків у черзі для миттєвого перемикання",
+        "Острівець поверх додатків та оптимізації RAM із версії 1.1.3"
     )
 
     fun shouldShowWhatsNew(context: Context): Boolean {

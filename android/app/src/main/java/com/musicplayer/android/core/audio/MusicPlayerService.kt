@@ -388,35 +388,40 @@ class MusicPlayerService : MediaSessionService() {
             }
 
             override fun createMediaSource(mediaItem: MediaItem): MediaSource {
-                val uriStr = mediaItem.localConfiguration?.uri?.toString().orEmpty()
-                val mimeType = mediaItem.localConfiguration?.mimeType
-                val isSoundCloudId = mediaItem.mediaId.startsWith("soundcloud_")
-                val isBackendSoundCloudStream = uriStr.contains("/api/soundcloud/", ignoreCase = true)
-                if (mimeType == androidx.media3.common.MimeTypes.APPLICATION_M3U8 || HlsManifestValidator.isHlsUrl(uriStr)) {
-                    return hlsMediaSourceFactory.createMediaSource(mediaItem)
-                }
-                if (isSoundCloudId && isBackendSoundCloudStream && !uriStr.startsWith("file://")) {
-                    val safeBase = mediaItem.mediaId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                var effectiveItem = mediaItem
+                val uriStr = effectiveItem.localConfiguration?.uri?.toString().orEmpty()
+                val isSoundCloudId = effectiveItem.mediaId.startsWith("soundcloud_")
+                if (isSoundCloudId && !uriStr.startsWith("file://") && !uriStr.startsWith("content://")) {
+                    val safeBase = effectiveItem.mediaId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
                     val offlineDir = TrackDownloadManager.getOfflineTracksDirectory(this@MusicPlayerService)
                     val offlineFile = listOf(".mp3", ".m4a", ".webm", ".ogg", ".flac", ".wav")
                         .map { File(offlineDir, "$safeBase$it") }
                         .firstOrNull { it.exists() && it.length() >= 51_200L }
                     if (offlineFile != null) {
-                        val offlineItem = mediaItem.buildUpon()
+                        val offlineItem = effectiveItem.buildUpon()
                             .setUri(Uri.fromFile(offlineFile))
                             .setMimeType(null)
                             .build()
                         return progressiveMediaSourceFactory.createMediaSource(offlineItem)
                     }
-                    // Never perform synchronous HTTP I/O on Main Thread inside createMediaSource.
-                    // Use cached probe result if already known; otherwise start with progressive and
-                    // upgrade to HlsMediaSource from the IO resolver thread if an #EXTM3U manifest is returned.
-                    return when (getCachedProbeResult(uriStr)) {
-                        StreamProbeResult.PLAYABLE_HLS -> hlsMediaSourceFactory.createMediaSource(mediaItem)
-                        else -> progressiveMediaSourceFactory.createMediaSource(mediaItem)
+                    if (!isResolvedSoundCloudUri(uriStr)) {
+                        SoundCloudExtractorService.getCachedStream(effectiveItem.mediaId)?.let { cached ->
+                            effectiveItem = applyResolvedSoundCloudStream(effectiveItem, cached)
+                        }
                     }
                 }
-                return progressiveMediaSourceFactory.createMediaSource(mediaItem)
+                val effectiveUri = effectiveItem.localConfiguration?.uri?.toString().orEmpty()
+                val effectiveMime = effectiveItem.localConfiguration?.mimeType
+                if (effectiveMime == androidx.media3.common.MimeTypes.APPLICATION_M3U8 || HlsManifestValidator.isHlsUrl(effectiveUri)) {
+                    return hlsMediaSourceFactory.createMediaSource(effectiveItem)
+                }
+                // Never perform synchronous HTTP I/O on Main Thread inside createMediaSource.
+                // Use cached probe result if already known; otherwise start with progressive and
+                // upgrade to HlsMediaSource from the IO resolver thread if an #EXTM3U manifest is returned.
+                return when (getCachedProbeResult(effectiveUri)) {
+                    StreamProbeResult.PLAYABLE_HLS -> hlsMediaSourceFactory.createMediaSource(effectiveItem)
+                    else -> progressiveMediaSourceFactory.createMediaSource(effectiveItem)
+                }
             }
         }
 
@@ -527,6 +532,38 @@ class MusicPlayerService : MediaSessionService() {
                 val activeId = mediaItem?.mediaId
                 if (activeId != null) {
                     attemptedSoundCloudFallbackIds.retainAll(setOf(activeId))
+                }
+                // Prefetch next 3 upcoming SoundCloud items in queue
+                val curIdx = player.currentMediaItemIndex
+                if (curIdx >= 0 && curIdx < player.mediaItemCount - 1) {
+                    val upcoming = mutableListOf<MediaItem>()
+                    for (i in (curIdx + 1) until minOf(player.mediaItemCount, curIdx + 4)) {
+                        upcoming.add(player.getMediaItemAt(i))
+                    }
+                    SoundCloudExtractorService.prefetchMediaItems(upcoming)
+                }
+                // If transitioned onto an unresolved SoundCloud item, resolve it on IO and replace seamlessly
+                if (mediaItem != null && mediaItem.mediaId.startsWith("soundcloud_")) {
+                    val uriStr = mediaItem.localConfiguration?.uri?.toString().orEmpty()
+                    if (!isResolvedSoundCloudUri(uriStr) && !uriStr.startsWith("file://") && !uriStr.startsWith("content://")) {
+                        val expectedIndex = curIdx
+                        serviceScope.launch(Dispatchers.IO) {
+                            val resolved = resolveSoundCloudMediaItemSync(mediaItem)
+                            withContext(Dispatchers.Main) {
+                                if (resolved !== mediaItem &&
+                                    player.currentMediaItemIndex == expectedIndex &&
+                                    player.currentMediaItem?.mediaId == mediaItem.mediaId
+                                ) {
+                                    val shouldPlay = player.playWhenReady
+                                    val pos = player.currentPosition.coerceAtLeast(0L)
+                                    player.replaceMediaItem(expectedIndex, resolved)
+                                    player.seekTo(expectedIndex, pos)
+                                    player.prepare()
+                                    if (shouldPlay) player.play()
+                                }
+                            }
+                        }
+                    }
                 }
                 syncWidgetFromPlayer(player)
             }
@@ -742,6 +779,70 @@ class MusicPlayerService : MediaSessionService() {
                     )
                     MediaSession.ConnectionResult.reject()
                 }
+            }
+
+            override fun onAddMediaItems(
+                mediaSession: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                mediaItems: MutableList<MediaItem>
+            ): com.google.common.util.concurrent.ListenableFuture<MutableList<MediaItem>> {
+                val updated = mediaItems.map { item ->
+                    if (item.mediaId.startsWith("soundcloud_")) {
+                        val cached = SoundCloudExtractorService.getCachedStream(item.mediaId)
+                        if (cached != null && !isResolvedSoundCloudUri(item.localConfiguration?.uri?.toString().orEmpty())) {
+                            applyResolvedSoundCloudStream(item, cached)
+                        } else item
+                    } else item
+                }.toMutableList()
+                SoundCloudExtractorService.prefetchMediaItems(updated)
+                return com.google.common.util.concurrent.Futures.immediateFuture(updated)
+            }
+
+            override fun onSetMediaItems(
+                mediaSession: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                mediaItems: MutableList<MediaItem>,
+                startIndex: Int,
+                startPositionMs: Long
+            ): com.google.common.util.concurrent.ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                val safeIdx = if (startIndex in mediaItems.indices) startIndex else 0
+                val updated = mediaItems.map { item ->
+                    if (item.mediaId.startsWith("soundcloud_")) {
+                        val cached = SoundCloudExtractorService.getCachedStream(item.mediaId)
+                        if (cached != null && !isResolvedSoundCloudUri(item.localConfiguration?.uri?.toString().orEmpty())) {
+                            applyResolvedSoundCloudStream(item, cached)
+                        } else item
+                    } else item
+                }.toMutableList()
+
+                if (safeIdx + 1 < updated.size) {
+                    SoundCloudExtractorService.prefetchMediaItems(updated.subList(safeIdx + 1, updated.size))
+                }
+
+                val target = updated.getOrNull(safeIdx)
+                val targetUri = target?.localConfiguration?.uri?.toString().orEmpty()
+                if (target != null &&
+                    target.mediaId.startsWith("soundcloud_") &&
+                    !targetUri.startsWith("file://") &&
+                    !targetUri.startsWith("content://") &&
+                    !isResolvedSoundCloudUri(targetUri)
+                ) {
+                    val future = com.google.common.util.concurrent.SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                    serviceScope.launch(Dispatchers.IO) {
+                        try {
+                            val resolved = resolveSoundCloudMediaItemSync(target)
+                            updated[safeIdx] = resolved
+                        } catch (e: Exception) {
+                            Log.w("MusicPlayerService", "onSetMediaItems pre-resolve failed for ${target.mediaId}: ${e.message}")
+                        }
+                        future.set(MediaSession.MediaItemsWithStartPosition(updated, startIndex, startPositionMs))
+                    }
+                    return future
+                }
+
+                return com.google.common.util.concurrent.Futures.immediateFuture(
+                    MediaSession.MediaItemsWithStartPosition(updated, startIndex, startPositionMs)
+                )
             }
         }
 
@@ -1303,6 +1404,81 @@ class MusicPlayerService : MediaSessionService() {
         if (player == null || player.mediaItemCount == 0) {
             stopSelf()
         }
+    }
+
+    private fun isResolvedSoundCloudUri(uriStr: String): Boolean {
+        return uriStr.contains("playback.media-streaming.soundcloud.cloud", ignoreCase = true) ||
+            uriStr.contains("cf-hls-media.sndcdn.com", ignoreCase = true) ||
+            uriStr.contains("cf-media.sndcdn.com", ignoreCase = true) ||
+            uriStr.contains("googlevideo.com", ignoreCase = true) ||
+            uriStr.contains(".m3u8", ignoreCase = true)
+    }
+
+    private fun applyResolvedSoundCloudStream(
+        item: MediaItem,
+        resolved: SoundCloudExtractorService.ResolvedSoundCloudStream
+    ): MediaItem {
+        return when (resolved) {
+            is SoundCloudExtractorService.ResolvedSoundCloudStream.Hls -> item.buildUpon()
+                .setUri(Uri.parse(resolved.playlistUrl))
+                .setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                .setCustomCacheKey(null)
+                .build()
+            is SoundCloudExtractorService.ResolvedSoundCloudStream.Progressive -> item.buildUpon()
+                .setUri(Uri.parse(resolved.streamUrl))
+                .setMimeType(null)
+                .setCustomCacheKey(resolved.cacheKey)
+                .build()
+        }
+    }
+
+    private fun resolveSoundCloudMediaItemSync(item: MediaItem): MediaItem {
+        if (!item.mediaId.startsWith("soundcloud_")) return item
+        val uriStr = item.localConfiguration?.uri?.toString().orEmpty()
+        if (uriStr.startsWith("file://") || uriStr.startsWith("content://") || isResolvedSoundCloudUri(uriStr)) {
+            return item
+        }
+
+        // Check offline file first across all supported audio extensions
+        val safeBase = item.mediaId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val offlineDir = TrackDownloadManager.getOfflineTracksDirectory(this)
+        val offlineFile = listOf(".mp3", ".m4a", ".webm", ".ogg", ".flac", ".wav")
+            .map { File(offlineDir, "$safeBase$it") }
+            .firstOrNull { it.exists() && it.length() >= 51_200L }
+        if (offlineFile != null) {
+            return item.buildUpon()
+                .setUri(Uri.fromFile(offlineFile))
+                .setMimeType(null)
+                .build()
+        }
+        val db = try { AppDatabase.getDatabase(this) } catch (_: Exception) { null }
+        val cachedEntity = try { db?.cachedTrackDao()?.getTrackByIdDirect(item.mediaId) } catch (_: Exception) { null }
+        if (cachedEntity?.localFilePath != null) {
+            val deviceFile = File(cachedEntity.localFilePath)
+            if (deviceFile.exists() && deviceFile.length() >= 51_200L) {
+                return item.buildUpon()
+                    .setUri(Uri.fromFile(deviceFile))
+                    .setMimeType(null)
+                    .build()
+            }
+        }
+
+        val indexed = mediaMetadataIndex[item.mediaId]
+        val title = item.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() }
+            ?: cachedEntity?.title?.takeIf { it.isNotBlank() }
+            ?: indexed?.first.orEmpty()
+        val artist = item.mediaMetadata.artist?.toString()?.takeIf { it.isNotBlank() }
+            ?: cachedEntity?.artist?.takeIf { it.isNotBlank() }
+            ?: indexed?.second.orEmpty()
+
+        val resolved = SoundCloudExtractorService.resolvePlayableStreamSync(
+            trackIdOrMediaId = item.mediaId,
+            title = title,
+            artist = artist,
+            fallbackBackendUrl = uriStr.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        ) ?: return item
+
+        return applyResolvedSoundCloudStream(item, resolved)
     }
 
     private fun probeStreamUri(url: String): StreamProbeResult {

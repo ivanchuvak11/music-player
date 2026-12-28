@@ -322,6 +322,11 @@ public class SoundCloudService
                 if (string.IsNullOrWhiteSpace(transUrl))
                     continue;
 
+                var isSnipped = transcoding.TryGetProperty("snipped", out var snippedProp) &&
+                                snippedProp.ValueKind == JsonValueKind.True;
+                if (isSnipped || transUrl.Contains("/preview/", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
                 var protocol = string.Empty;
                 var mimeType = string.Empty;
 
