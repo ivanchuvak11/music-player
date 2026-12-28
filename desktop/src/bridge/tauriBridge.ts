@@ -146,6 +146,16 @@ let lastStatePostAt = 0;
 let lastImportantKey = '';
 let pendingPostTimer: number | null = null;
 let latestPendingPayload: string | null = null;
+let cachedTauriEmit: ((event: string, payload?: unknown) => Promise<void>) | null = null;
+let lastTauriEmitAt = 0;
+let lastTauriImportantKey = '';
+
+async function getTauriEmit() {
+  if (cachedTauriEmit) return cachedTauriEmit;
+  const { emit } = await import('@tauri-apps/api/event');
+  cachedTauriEmit = emit;
+  return emit;
+}
 
 function flushLocalStatePost(payload: string) {
   lastStatePostAt = Date.now();
@@ -164,8 +174,27 @@ function flushLocalStatePost(payload: string) {
 
 export async function pushIslandStateToHost(state: SyncedIslandState, force = false): Promise<void> {
   if (isTauriRuntime()) {
+    const importantKey = JSON.stringify({
+      visible: state.visible,
+      volume: state.volume,
+      isPlaying: state.isPlaying,
+      isBuffering: state.isBuffering === true,
+      trackUid: state.track?.uid || null,
+      duration: Math.round(state.duration || 0),
+      accentHex: state.accentHex,
+      toggleIslandBind: state.toggleIslandBind,
+      recordingBind: state.recordingBind === true,
+    });
+    const now = Date.now();
+    if (!force && importantKey === lastTauriImportantKey) {
+      if (!state.visible || now - lastTauriEmitAt < 250) {
+        return;
+      }
+    }
+    lastTauriImportantKey = importantKey;
+    lastTauriEmitAt = now;
     try {
-      const { emit } = await import('@tauri-apps/api/event');
+      const emit = await getTauriEmit();
       await emit('player-state-sync', state);
     } catch {
       // ignore in non-tauri contexts

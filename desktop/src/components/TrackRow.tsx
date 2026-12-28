@@ -11,7 +11,7 @@ interface TrackRowProps {
   contextList?: UnifiedTrack[];
 }
 
-export const TrackRow: React.FC<TrackRowProps> = ({ track, contextList }) => {
+const TrackRowInner: React.FC<TrackRowProps> = ({ track, contextList }) => {
   const { currentTrack, isPlaying, playTrack, togglePlay, isLiked, toggleLike, addToQueue } = usePlayer();
   const [menuOpen, setMenuOpen] = useState(false);
   const playing = currentTrack?.uid === track.uid;
@@ -86,3 +86,5 @@ export const TrackRow: React.FC<TrackRowProps> = ({ track, contextList }) => {
     </div>
   );
 };
+
+export const TrackRow = React.memo(TrackRowInner);
