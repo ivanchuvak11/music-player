@@ -1,204 +1,114 @@
 <div align="center">
 
-# Music Player Android
+<img src="desktop/src-tauri/icons/icon.png" alt="Music Player Logo" width="84" />
 
-**Сучасний Android-плеєр на Jetpack Compose та Media3 з підтримкою YouTube / YouTube Music, SoundCloud, інтернет-радіо, локальних файлів та власного ASP.NET Core 8 бекенду.**
+# Music Player
 
-[![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?logo=android&logoColor=white)](https://developer.android.com)
-[![Kotlin](https://img.shields.io/badge/Kotlin-1.9.23-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
-[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-BOM%202024.05-4285F4?logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
-[![Media3](https://img.shields.io/badge/Media3-1.3.1-FF6F00?logo=android&logoColor=white)](https://developer.android.com/media/media3)
-[![.NET](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org)
-[![Redis](https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white)](https://redis.io)
+**Музика без реклами й підписок на Android та Windows — YouTube, SoundCloud, Радіо та офлайн в одному плеєрі.**
+
+<br />
+
+[![Завантажити Android APK](https://img.shields.io/badge/Завантажити_Android_APK-v1.1.4-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/ivanchuvak11/music-player/releases/latest)
+&nbsp;
+[![Завантажити для Windows](https://img.shields.io/badge/Завантажити_для_Windows-.exe_%2F_.msi-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/ivanchuvak11/music-player/releases)
+
+<br />
+
+[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com)
+[![Windows](https://img.shields.io/badge/Windows-Tauri%20v2-24C8DB?logo=tauri&logoColor=white)](desktop/README.md)
+[![Kotlin](https://img.shields.io/badge/Kotlin%20%2B%20Compose-Media3-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![.NET 8](https://img.shields.io/badge/Backend-.NET%208%20%2B%20PostgreSQL%20%2B%20Redis-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com)
 
 </div>
 
 ---
 
-## Як усе працює під капотом
+## Відео-демо
 
-### 1. Аудіо-пайплайн та відтворення (`Media3 ExoPlayer`)
-Плеєр працює через `MusicPlayerService` (`MediaSessionService`), що забезпечує фонове відтворення, медіа-сповіщення та керування з екрана блокування чи Bluetooth-гарнітури. Перед стартом потоку кожен запит проходить через `ResolvingDataSource`:
-1. **Локальна / офлайн перевірка** — якщо трек збережено в `filesDir/offline_tracks` або знайдено шлях у Room (`CachedTrackDao`), відтворення йде напряму з пристрою без мережі.
-2. **YouTube / YouTube Music** — поточний URL аудіопотоку резолвиться через `YouTubeExtractorService` (NewPipeExtractor) і кешується за незмінним ключем `youtube_<videoId>`, щоб токенізовані посилання CDN не ламали кеш.
-3. **SoundCloud / Інтернет-радіо / Прямі потоки** — відтворюються через `SimpleCache` + `DefaultHttpDataSource` із резервним механізмом повторного резолву при протуханні CDN-посилання (HTTP 403/410).
+### Windows PC (Tauri v2)
 
-### 2. Офлайн-сховище та кешування
-Тимчасовий кеш і постійні завантаження розділені, щоб очищення кешу не видаляло скачану користувачем музику:
-- **Android (клієнт)**:
-  - `TrackDownloadManager` зберігає завантажені треки у `filesDir/offline_tracks` або системну папку `Music` (через `MediaStore` на Android 10+) із чанковим завантаженням.
-  - `AudioCacheManager` керує дисковим буфером стрімінгу `SimpleCache` (`cacheDir/media_cache`).
-  - `Coil` кешує обкладинки треків окремо (`cacheDir/image_cache`).
-- **Backend (`Redis Cache`)**:
-  - **YouTube**: пошук — 10 хв, метадані — 1 год, URL аудіопотоку — 4 год.
-  - **SoundCloud**: пошук — 5 хв, метадані треку — 30 хв.
-  - **Інтернет-радіо (Radio Browser)**: популярні/пошук — 10 хв, метадані станцій — 24 год.
+<div align="center">
+  <img src="docs/media/desktop-demo.gif" alt="Music Player Windows Demo" width="760" />
+  <br />
+  <sub>Головна з YouTube/SoundCloud → Радіо → 5-смуговий еквалайзер → 3D-сцена → Профіль і теми</sub>
+  <br />
+  <a href="docs/media/desktop-demo.mp4"><strong>▶ Дивитись повне відео Windows PC (MP4)</strong></a>
+</div>
 
-### 3. Авторизація, БД та синхронізація
-- **Мережа і безпека**: `Retrofit` + `OkHttp` з JWT-авторизацією (`TokenRefreshAuthenticator` автоматично оновлює access-токен) і шифрованим зберіганням сесії через `EncryptedSharedPreferences`.
-- **Локальна БД (`Room`)**: зберігає улюблені треки (`FavoriteTrackDao`), локальні плейлісти (`LocalPlaylistDao`), кешовані/офлайн треки (`CachedTrackDao`) та історію відтворення (`PlayHistoryDao` з останньою позицією треку).
+<br />
 
-### 4. Додаткові можливості
-- **Тексти пісень** — пошук та синхронізований показ LRC через сервіс **LRCLIB** (`LyricsService` + `LrcParser`).
-- **Обробка звуку** — апаратний 5-смуговий `Equalizer`, `BassBoost` та `LoudnessEnhancer` (`AudioEffectsManager`), прив'язані до аудіо-сесії `ExoPlayer`.
-- **Пошук і статистика** — єдиний багатомовний пошук (`UA / EN`), історія пошукових запитів, аналітика прослуховувань і таймер сну.
+### Android (`v1.1.4`)
 
----
+<div align="center">
+  <img src="docs/media/demo.gif" alt="Music Player Android Demo" width="280" />
+  <br />
+  <sub>Головна стрічка → Добірки й жанри → Теми з автоконтрастом → Жива HSV-палітра</sub>
+  <br />
+  <a href="docs/media/demo.mp4"><strong>▶ Дивитись повне відео Android (MP4)</strong></a>
+</div>
 
-## Архітектура
+<br />
 
-```mermaid
-flowchart LR
-    subgraph Android["Android App (Kotlin + Compose)"]
-        UI["Jetpack Compose UI"]
-        VM["MainPlayerViewModel"]
-        RES["ResolvingDataSource"]
-        M3["Media3 ExoPlayer & SimpleCache"]
-        DB["Room (Favorites, Playlists, History, Cache)"]
-    end
+<div align="center">
 
-    subgraph Backend["ASP.NET Core 8 API"]
-        API["REST Controllers + JWT Auth"]
-        SRC["YouTube / SoundCloud / Radio Services"]
-    end
+| Головна (Темна) | Добірки та жанри | Бежева (Автоконтраст) | Жива HSV-палітра |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/media/home.png" alt="Головна — темна тема" width="180" /> | <img src="docs/media/curated.png" alt="Добірки та жанри" width="180" /> | <img src="docs/media/beige_home.png" alt="Бежева тема" width="180" /> | <img src="docs/media/palette.png" alt="HSV-палітра" width="180" /> |
 
-    subgraph Storage["Infrastructure"]
-        PG[("PostgreSQL 16")]
-        RD[("Redis 7 Cache")]
-    end
-
-    UI --> VM
-    VM --> M3
-    RES --> M3
-    VM --> DB
-    RES -->|Offline fallback| DB
-    VM -->|Retrofit + OkHttp| API
-    API --> PG
-    API --> RD
-    API --> SRC
-```
+</div>
 
 ---
 
-## Технологічний стек
+## Головні можливості
 
-| Шар | Технології |
-| --- | --- |
-| **Android UI** | Kotlin `1.9.23`, Jetpack Compose (`BOM 2024.05.00`), Material 3, Coil `2.6.0` |
-| **Аудіо та дані** | Media3 ExoPlayer & Session `1.3.1`, Room `2.6.1`, Coroutines `1.8.1`, Security Crypto `1.1.0-alpha06` |
-| **Мережа** | Retrofit `2.11.0`, OkHttp `4.12.0`, Kotlinx Serialization `1.6.3` |
-| **Backend** | ASP.NET Core `.NET 8.0`, Entity Framework Core `8.0.13`, JWT Bearer `8.0.13`, YoutubeExplode `6.6.2` |
-| **Інфраструктура** | PostgreSQL `16` (`Npgsql 8.0.11`), Redis `7` (`StackExchangeRedis`), Docker Compose, Nginx |
-
----
-
-## Структура проєкту
-
-```text
-music-player-android/
-├── android/                  # Android-застосунок (Gradle, Kotlin, Compose)
-├── backend/
-│   ├── MusicPlayer.sln       # Єдиний solution для API та тестів
-│   ├── MusicPlayer.Api/      # ASP.NET Core 8 Web API (Services/Core + Services/Providers)
-│   └── MusicPlayer.Api.Tests/# Unit, regression та live-тести API (TestHelpers/)
-├── desktop/                  # Windows-застосунок (Tauri v2 + WebView2)
-├── docs/
-│   ├── API.md                # Довідник API-ендпоінтів
-│   ├── ARCHITECTURE.md       # Архітектура системи
-│   └── PROJECT_MAP_UA.md     # Повна карта проєкту українською
-├── docker-compose.yml        # PostgreSQL + Redis + API
-└── nginx_musicplayer.conf    # Reverse proxy конфіг для деплою
-```
+- **Усі джерела в одному пошуку** — YouTube / YouTube Music, прямий SoundCloud (HLS), українське та світове онлайн-радіо й локальна музика. Пошук `UA / EN` розуміє транслітерацію та помилки розкладки.
+- **Справжній офлайн** — завантаження треків в 1 клік із записом ID3v2.3 тегів та обкладинок у MP3 (окремо від тимчасового кешу).
+- **Плаваючий «Острівець» і віджети** — керуй треками поверх ігор і додатків на Android та Windows + віджети робочого столу (`2×1`, `4×1`, `4×2`).
+- **Звук і тексти** — 5-смуговий еквалайзер, Bass Boost, Loudness Enhancer, синхронізовані тексти (`LRCLIB` + імпорт `.lrc` + авто-калібрування), таймер сну й автопродовження черги.
+- **Живі теми** — темна, світла та бежева палітри з автоконтрастом, HSV-пікер і динамічний акцент з обкладинки.
+- **Легкий Windows-клієнт** — Tauri v2 + React 19: мінімум RAM/GPU, системний трей, глобальні хоткеї, 3D-сцена, автозавантаження `yt-dlp.exe` і спільний акаунт з Android.
 
 ---
 
-## Швидкий старт
+## Швидке встановлення
 
-### 1. Запуск повного стеку через Docker Compose
-
-1. Скопіюйте приклад змінних середовища й задайте власні секрети (`POSTGRES_PASSWORD`, `JWT_KEY`, `STATS_ADMIN_EMAILS`):
-   ```powershell
-   Copy-Item .env.example .env
-   ```
-2. Запустіть PostgreSQL 16, Redis 7 та API:
-   ```powershell
-   docker compose up -d --build
-   ```
-
-Локальні адреси (у режимі Docker Compose):
-- **API Base URL**: `http://127.0.0.1:5116/api`
-- **Health check**: `http://127.0.0.1:5116/api/health`
-
-### 2. Локальний запуск API без Docker (`dotnet run`)
-
-1. Створіть локальний конфіг із прикладу та заповніть `ConnectionStrings:DefaultConnection` (PostgreSQL або SQLite `Data Source=musicplayer.db`), `Jwt:Key` і `Stats:AdminEmails`:
-   ```powershell
-   Copy-Item backend/MusicPlayer.Api/appsettings.Development.example.json backend/MusicPlayer.Api/appsettings.Development.json
-   ```
-   *(Для SoundCloud достатньо авто-резолву `client_id` або власного `SoundCloud:ClientId`.)*
-2. Запустіть API:
-   ```powershell
-   dotnet run --project backend/MusicPlayer.Api
-   ```
-
-### 2. Збірка та тести Android-застосунку
-
-Вимоги: Android Studio (JDK 17), Android SDK 34 (`minSdk = 26`).
-
-```powershell
-cd android
-.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug
-```
-
-Або відкрийте папку `android/` в Android Studio та запустіть конфігурацію `app`.
+- **Android**: завантаж `music-player-v*.apk` з [GitHub Releases](https://github.com/ivanchuvak11/music-player/releases/latest) *(контрольні суми — у `SHA256SUMS.txt`)*. Надалі оновлення доступні прямо в додатку.
+- **Windows**: завантаж `*-setup.exe` (без прав адміністратора) або `portable.zip` з релізів **`pc-v*`** на [GitHub Releases](https://github.com/ivanchuvak11/music-player/releases).
 
 ---
 
 <details>
-<summary><strong>Основні API-ендпоінти</strong> (натисніть, щоб розгорнути)</summary>
+<summary><strong>Для розробників: стек, запуск і документація</strong></summary>
 
-#### YouTube
-- `GET /api/youtube/search?q=rock&limit=20`
-- `GET /api/youtube/tracks/{id}`
-- `GET /api/youtube/tracks/{id}/stream` *(кешується в Redis)*
+### Стек
+- **Android**: Kotlin `1.9.23`, Jetpack Compose (`BOM 2024.05.00`), Media3 `1.3.1`, NewPipeExtractor `v0.26.5`, Room `2.6.1`, Retrofit `2.11.0`, Coil `2.6.0`
+- **Desktop**: Tauri `v2` (Rust), React `19.1`, TypeScript `5.8`, Vite `6.3`, `hls.js`
+- **Backend**: ASP.NET Core `.NET 8.0`, EF Core `8.0.13`, PostgreSQL `16`, Redis `7` (`256 MB LRU`), JWT + Refresh Token, SSRF-захист
 
-#### SoundCloud
-- `GET /api/soundcloud/search?q=lofi&limit=20`
-- `GET /api/soundcloud/tracks/{id}`
-- `GET /api/soundcloud/tracks/{id}/stream`
+### Швидкий запуск
+```powershell
+# Backend + PostgreSQL + Redis (http://127.0.0.1:5116/api/health)
+Copy-Item .env.example .env
+docker compose up -d --build
 
-#### Internet Radio
-- `GET /api/radio/popular?limit=20`
-- `GET /api/radio/search?q=rock&countryCode=UA&genre=news&limit=20`
-- `GET /api/radio/by-country/UA?limit=20`
-- `GET /api/radio/by-genre/jazz?limit=20`
+# Android (JDK 17, SDK 34)
+cd android && .\gradlew.bat :app:testDebugUnitTest -PofflineTests=true :app:assembleDebug
 
-#### Авторизація, плейлісти та статистика
-- `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/refresh`, `POST /api/auth/revoke`
-- `GET/POST/DELETE /api/playlists`, `GET/POST/DELETE /api/favorites/tracks`
-- `GET /api/stats/user-summary`, `GET /api/stats/system-report` *(admin only)*, `GET /api/stats/overview`
+# Windows Desktop
+cd desktop && npm install && npm run dev
+```
 
-Повна документація API — у [docs/API.md](docs/API.md).
+### Документація та CI/CD
+- [`docs/PROJECT_MAP_UA.md`](docs/PROJECT_MAP_UA.md) — повна карта всіх файлів і модулів
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — архітектура та кешування Redis
+- [`docs/API.md`](docs/API.md) — специфікація REST API
+- [`desktop/README.md`](desktop/README.md) — збірка та реліз Windows-клієнта
+- CI/CD: [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/android-release.yml`](.github/workflows/android-release.yml), [`.github/workflows/build-desktop-windows.yml`](.github/workflows/build-desktop-windows.yml)
 
 </details>
 
 ---
 
-## ПК-версія (Windows / Tauri v2)
-
-Окрема настільна версія в папці [`desktop/`](desktop/) на **Tauri v2 + React + TypeScript** із мінімальним споживанням RAM/GPU, системним треєм Windows, глобальними хоткеями та ігровим острівцем під CS2.
-
-- **Встановлення в 2 кліки**: завантажте `*-setup.exe` із релізів `pc-v*` на [GitHub Releases](https://github.com/ivanchuvak11/music-player/releases) (без прав адміністратора; `yt-dlp.exe` для YouTube завантажиться автоматично).
-- **Збірка через GitHub Actions**: [`.github/workflows/build-desktop-windows.yml`](.github/workflows/build-desktop-windows.yml) (`make_latest: false`, не заважає Android APK).
-- Детальна інструкція — у [`desktop/README.md`](desktop/README.md).
-
----
-
 ## Команда
 
-| Учасник | Роль |
-| --- | --- |
-| **Ivan** | Backend & Data |
-| **Maksym** | Android Core & Audio Engine |
-| **Bohdan** | Android UI, Design & QA |
+**Ivan** (Backend & Data) • **Maksym** (Android Core, Audio Engine & Desktop) • **Bohdan** (Android UI, Design & QA)
