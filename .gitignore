@@ -31,3 +31,13 @@ cookies.txt
 # OS
 .DS_Store
 Thumbs.db
+
+# Desktop (Tauri / Vite)
+desktop/node_modules/
+desktop/dist/
+desktop/release-artifacts/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/launcher/island-host/bin/
+desktop/launcher/island-host/obj/
+desktop/launcher/*.log
