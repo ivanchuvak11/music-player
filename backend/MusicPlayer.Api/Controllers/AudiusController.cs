@@ -21,6 +21,7 @@ public class AudiusController : ControllerBase
     // GET /api/audius/search?q=electronic&limit=10
     [HttpGet("search")]
     [AllowAnonymous]
+    [EnableRateLimiting("search")]
     public async Task<IActionResult> Search(
         [FromQuery] string q,
         [FromQuery] int limit = 20,
@@ -42,6 +43,7 @@ public class AudiusController : ControllerBase
     // GET /api/audius/trending?limit=10
     [HttpGet("trending")]
     [AllowAnonymous]
+    [EnableRateLimiting("search")]
     public async Task<IActionResult> Trending(
         [FromQuery] int limit = 20,
         CancellationToken cancellationToken = default)
@@ -54,6 +56,7 @@ public class AudiusController : ControllerBase
     // GET /api/audius/tracks/{id}
     [HttpGet("tracks/{id}")]
     [AllowAnonymous]
+    [EnableRateLimiting("search")]
     public async Task<IActionResult> GetTrack(
         string id,
         CancellationToken cancellationToken)
@@ -102,16 +105,10 @@ public class AudiusController : ControllerBase
 
         if (!response.IsSuccessStatusCode)
         {
-            var statusCode = UpstreamStatusMapper.ToClientStatus(
-                response.StatusCode);
-            response.Dispose();
-
-            return StatusCode(
-                statusCode,
-                new
-                {
-                    message = "Unable to get Audius stream."
-                });
+            return UpstreamStatusMapper.CreateErrorResult(
+                response,
+                Response,
+                "Unable to get Audius stream.");
         }
 
         return new UpstreamStreamResult(response);

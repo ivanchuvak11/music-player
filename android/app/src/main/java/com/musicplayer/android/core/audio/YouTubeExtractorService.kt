@@ -5,10 +5,12 @@ import android.util.Log
 import com.musicplayer.android.core.network.YouTubeTrackDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.localization.ContentCountry
@@ -31,6 +33,7 @@ object YouTubeExtractorService {
     private const val MAX_STREAM_CACHE_SIZE = 150
     private data class CachedStream(val url: String, val expiresAt: Long)
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
+    private val streamResolveLocks = ConcurrentHashMap<String, Any>()
 
     private fun putStreamInCache(id: String, stream: CachedStream) {
         if (streamCache.size >= MAX_STREAM_CACHE_SIZE) {
@@ -184,51 +187,68 @@ object YouTubeExtractorService {
             }
         }
 
-        return try {
-            val videoUrl = "https://www.youtube.com/watch?v=$cleanId"
-            val streamInfo = StreamInfo.getInfo(ServiceList.YouTube, videoUrl)
-            val audioStreams = streamInfo.audioStreams
-
-            if (audioStreams.isNullOrEmpty()) {
-                Log.w(TAG, "No audio streams found for videoId=$cleanId")
-                UnplayableTrackRegistry.markUnplayable("youtube_$cleanId")
-                return null
+        val lock = streamResolveLocks.computeIfAbsent(cleanId) { Any() }
+        synchronized(lock) {
+            val nowLocked = System.currentTimeMillis()
+            streamCache[cleanId]?.let { cached ->
+                if (nowLocked < cached.expiresAt - 300_000L) {
+                    Log.d(TAG, "Using cached audio stream URL for videoId=$cleanId")
+                    return cached.url
+                }
             }
 
-            // Pick highest bitrate direct progressive HTTP audio stream first so
-            // ProgressiveMediaSource never receives an HLS/DASH manifest.
-            val validStreams = audioStreams.filter { it.isUrl && !it.content.isNullOrBlank() }
-            val progressiveStreams = validStreams.filter {
-                it.deliveryMethod == org.schabi.newpipe.extractor.stream.DeliveryMethod.PROGRESSIVE_HTTP &&
-                    !it.content.contains(".m3u8", ignoreCase = true)
-            }
-            val bestAudio = progressiveStreams.maxByOrNull { it.bitrate }
-                ?: validStreams.maxByOrNull { it.bitrate }
-                ?: validStreams.firstOrNull()
-            val streamUrl = bestAudio?.content
+            return try {
+                val videoUrl = "https://www.youtube.com/watch?v=$cleanId"
+                val streamInfo = StreamInfo.getInfo(ServiceList.YouTube, videoUrl)
+                val audioStreams = streamInfo.audioStreams
 
-            if (bestAudio != null && !streamUrl.isNullOrBlank()) {
-                UnplayableTrackRegistry.clearIfPlayable("youtube_$cleanId")
-                // Cache for 2 hours (Google Video CDN URLs are valid for ~6 hours) with LRU bounded capacity
-                putStreamInCache(
-                    cleanId,
-                    CachedStream(
-                        url = streamUrl,
-                        expiresAt = now + (2 * 3600 * 1000L)
+                if (audioStreams.isNullOrEmpty()) {
+                    Log.w(TAG, "No audio streams found for videoId=$cleanId")
+                    UnplayableTrackRegistry.markUnplayable("youtube_$cleanId")
+                    return null
+                }
+
+                // Only pick direct progressive HTTP audio streams so ProgressiveMediaSource
+                // never receives an HLS (.m3u8) or DASH manifest.
+                val progressiveStreams = audioStreams.filter {
+                    it.isUrl &&
+                        !it.content.isNullOrBlank() &&
+                        it.deliveryMethod == org.schabi.newpipe.extractor.stream.DeliveryMethod.PROGRESSIVE_HTTP &&
+                        !HlsManifestValidator.isHlsUrl(it.content)
+                }
+                val bestAudio = progressiveStreams.maxByOrNull { it.bitrate }
+                val streamUrl = bestAudio?.content
+
+                if (bestAudio != null && !streamUrl.isNullOrBlank()) {
+                    UnplayableTrackRegistry.clearIfPlayable("youtube_$cleanId")
+                    val defaultExpiryMs = nowLocked + (2 * 3600 * 1000L)
+                    val parsedExpireSec = ExternalPlaylistService.extractUrlExpiresEpochSec(streamUrl)
+                    val effectiveExpiryMs = if (parsedExpireSec != null && parsedExpireSec > 0L) {
+                        minOf(defaultExpiryMs, parsedExpireSec * 1000L)
+                    } else {
+                        defaultExpiryMs
+                    }
+                    putStreamInCache(
+                        cleanId,
+                        CachedStream(
+                            url = streamUrl,
+                            expiresAt = effectiveExpiryMs
+                        )
                     )
-                )
-                Log.i(TAG, "Resolved audio stream URL for videoId=$cleanId (bitrate=${bestAudio.bitrate}bps)")
-                streamUrl
-            } else {
-                UnplayableTrackRegistry.markUnplayable("youtube_$cleanId")
+                    Log.i(TAG, "Resolved audio stream URL for videoId=$cleanId (bitrate=${bestAudio.bitrate}bps)")
+                    streamUrl
+                } else {
+                    Log.w(TAG, "No progressive HTTP audio stream available for videoId=$cleanId")
+                    UnplayableTrackRegistry.markUnplayable("youtube_$cleanId")
+                    null
+                }
+            } catch (e: Exception) {
+                if (UnplayableTrackRegistry.isPermanentlyUnplayableException(e)) {
+                    UnplayableTrackRegistry.markUnplayable("youtube_$cleanId")
+                }
+                Log.e(TAG, "Failed to resolve stream for videoId=$cleanId: ${e.message}", e)
                 null
             }
-        } catch (e: Exception) {
-            if (UnplayableTrackRegistry.isPermanentlyUnplayableException(e)) {
-                UnplayableTrackRegistry.markUnplayable("youtube_$cleanId")
-            }
-            Log.e(TAG, "Failed to resolve stream for videoId=$cleanId: ${e.message}", e)
-            null
         }
     }
 
@@ -301,6 +321,7 @@ object YouTubeExtractorService {
             var didYouMeanSuggestion: String? = null
 
             // 1. Primary: YouTube Music songs filter (pure studio tracks, clean artist and title)
+            coroutineContext.ensureActive()
             try {
                 val musicHandler = service.searchQHFactory.fromQuery(query.trim(), listOf("music_songs"), "")
                 val musicSearchInfo = SearchInfo.getInfo(service, musicHandler)
@@ -315,6 +336,7 @@ object YouTubeExtractorService {
             }
 
             // 2. Secondary: Supplement up to limit with regular video search (for thematic/genre queries and clips)
+            coroutineContext.ensureActive()
             if (tracks.size < limit) {
                 try {
                     val videoHandler = service.searchQHFactory.fromQuery(query.trim(), listOf("videos"), "")
@@ -346,6 +368,7 @@ object YouTubeExtractorService {
             }
 
             // 3. Tertiary: Cross-language / typo / keyboard-layout recovery ONLY when results are sparse (< 3)
+            coroutineContext.ensureActive()
             if (tracks.size < minOf(3, limit)) {
                 val altQuery = didYouMeanSuggestion
                     ?.takeIf { !it.equals(query.trim(), ignoreCase = true) }
@@ -362,6 +385,7 @@ object YouTubeExtractorService {
                     } catch (_: Exception) {
                     }
                     if (tracks.size < limit) {
+                        coroutineContext.ensureActive()
                         try {
                             val altVideoHandler = service.searchQHFactory.fromQuery(altQuery, listOf("videos"), "")
                             val altVideoInfo = SearchInfo.getInfo(service, altVideoHandler)
@@ -492,7 +516,7 @@ object YouTubeExtractorService {
         if (uriString.isBlank()) return null
 
         // 1. If it's already a direct Google Video CDN URL, don't modify
-        if (uriString.contains("googlevideo.com")) return null
+        if (HlsManifestValidator.isDirectGoogleVideoUrl(uriString)) return null
 
         // 2. Backend YouTube stream proxy URL: /api/youtube/tracks/{id}/stream
         if (uriString.contains("/api/youtube/tracks/")) {
@@ -512,17 +536,37 @@ object YouTubeExtractorService {
             if (videoId.isNotBlank()) return videoId
         }
 
-        // 4. Web URLs: youtube.com/watch?v={id} or youtu.be/{id}
-        if (uriString.contains("youtube.com/watch")) {
-            val vParam = uriString.substringAfter("v=", "").substringBefore("&").substringBefore("#")
-            if (vParam.isNotBlank()) return vParam
+        // 4. Web URLs: parse host, path (/shorts/, /live/, youtu.be/), and exact `v` query parameter
+        return try {
+            val parsed = java.net.URI(uriString.trim())
+            val host = parsed.host?.lowercase()?.removePrefix("www.")?.removePrefix("m.")?.removePrefix("music.")
+            val path = parsed.rawPath.orEmpty()
+            when {
+                host == "youtu.be" -> {
+                    path.trimStart('/').substringBefore('/').takeIf { it.isNotBlank() }
+                }
+                host == "youtube.com" || host?.endsWith(".youtube.com") == true -> {
+                    when {
+                        path.startsWith("/shorts/") -> path.removePrefix("/shorts/").substringBefore('/').takeIf { it.isNotBlank() }
+                        path.startsWith("/live/") -> path.removePrefix("/live/").substringBefore('/').takeIf { it.isNotBlank() }
+                        else -> {
+                            val rawQuery = parsed.rawQuery.orEmpty()
+                            rawQuery.split('&').firstNotNullOfOrNull { pair ->
+                                val eq = pair.indexOf('=')
+                                if (eq <= 0) null
+                                else {
+                                    val k = pair.substring(0, eq)
+                                    if (k == "v") pair.substring(eq + 1).takeIf { it.isNotBlank() } else null
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
         }
-        if (uriString.contains("youtu.be/")) {
-            val segment = uriString.substringAfter("youtu.be/").substringBefore("/").substringBefore("?").substringBefore("#")
-            if (segment.isNotBlank()) return segment
-        }
-
-        return null
     }
 
     /**

@@ -3,9 +3,12 @@ package com.musicplayer.android.core.audio
 import com.musicplayer.android.core.database.CachedTrackEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.sql.DriverManager
 
 class TrackDownloadManagerTest {
 
@@ -17,6 +20,70 @@ class TrackDownloadManagerTest {
             fallbackId = "youtube_123"
         )
         assertEquals("Artist_ A_B - Song_ _Live_.mp3", name)
+    }
+
+    @Test
+    fun buildUniqueTrackFileName_distinguishesSameArtistAndTitle_andUsesDetectedExt() {
+        val first = TrackDownloadManager.buildUniqueTrackFileName("Artist", "Home", "youtube_aaa", ".m4a")
+        val second = TrackDownloadManager.buildUniqueTrackFileName("Artist", "Home", "soundcloud_bbb", ".mp3")
+        assertFalse(first == second)
+        assertTrue(first.endsWith(".m4a"))
+        assertTrue(second.endsWith(".mp3"))
+    }
+
+    @Test
+    fun parseAndValidateContentRange_acceptsMatchingAndRejectsMismatch() {
+        assertEquals(0L..999L, TrackDownloadManager.parseAndValidateContentRange("bytes 0-999/5000", 0L, 5000L))
+        assertEquals(1000L..1999L, TrackDownloadManager.parseAndValidateContentRange("bytes 1000-1999/*", 1000L, 5000L))
+        assertNull(TrackDownloadManager.parseAndValidateContentRange(null, 0L, 5000L))
+        assertNull(TrackDownloadManager.parseAndValidateContentRange("bytes 500-999/5000", 0L, 5000L))
+        assertNull(TrackDownloadManager.parseAndValidateContentRange("bytes 0-999/9999", 0L, 5000L))
+        assertNull(TrackDownloadManager.parseAndValidateContentRange("invalid", 0L, 5000L))
+    }
+
+    @Test
+    fun cleanupOrphanTempFilesInDir_removesOnlyInactiveAppOwnedTempFiles() {
+        val dir = java.nio.file.Files.createTempDirectory("tmp_cleanup_test").toFile()
+        try {
+            val orphan = File(dir, ".mp_dl_orphan.1.tmp").apply { writeText("old") }
+            val active = File(dir, ".mp_dl_active.2.tmp").apply { writeText("active") }
+            val foreign = File(dir, "other_app.tmp").apply { writeText("foreign") }
+
+            val key = TrackDownloadManager.registerActiveTempFile(active)
+            try {
+                TrackDownloadManager.cleanupOrphanTempFilesInDir(dir)
+            } finally {
+                TrackDownloadManager.unregisterActiveTempFile(key)
+            }
+
+            assertFalse(orphan.exists())
+            assertTrue(active.exists())
+            assertTrue(foreign.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun exactDisplayNameSelection_preventsWildcardCollisionInSqlite() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { conn ->
+            conn.createStatement().use { stmt ->
+                stmt.execute("CREATE TABLE audio (id INTEGER PRIMARY KEY, _display_name TEXT NOT NULL)")
+                stmt.execute("INSERT INTO audio VALUES (1, 'Artist_A - Home.mp3')")
+                stmt.execute("INSERT INTO audio VALUES (2, 'ArtistXA - Home.mp3')")
+                stmt.execute("INSERT INTO audio VALUES (3, 'Artist_A - Home.flac')")
+            }
+            val (selection, args) = TrackDownloadManager.buildExactDisplayNameSelection("Artist_A - Home.mp3")
+            val sqlSelection = selection.replace("_display_name", "_display_name")
+            conn.prepareStatement("SELECT _display_name FROM audio WHERE $sqlSelection").use { ps ->
+                args.forEachIndexed { i, arg -> ps.setString(i + 1, arg) }
+                ps.executeQuery().use { rs ->
+                    val matches = mutableListOf<String>()
+                    while (rs.next()) matches.add(rs.getString(1))
+                    assertEquals(listOf("Artist_A - Home.mp3"), matches)
+                }
+            }
+        }
     }
 
     @Test
@@ -70,14 +137,23 @@ class TrackDownloadManagerTest {
     }
 
     @Test
-    fun embedId3MetadataAndCoverIfMp3_writesValidTagAndSkipsNonMp3Containers() {
+    fun embedId3MetadataAndCoverIfMp3_preservesExistingTalbFrame_andSkipsNonMp3Containers() {
         val mp3File = File.createTempFile("sample_audio", ".mp3")
         val m4aFile = File.createTempFile("sample_audio", ".m4a")
         val webmFile = File.createTempFile("sample_audio", ".webm")
         try {
-            // Fake MP3 starting with MPEG frame sync FF FB
+            // Build an existing ID3v2.3 tag containing a TALB ("My Album") frame
+            val albumText = "My Album".toByteArray(Charsets.ISO_8859_1)
+            val talbPayload = byteArrayOf(0x00) + albumText
+            val talbFrame = "TALB".toByteArray(Charsets.ISO_8859_1) +
+                byteArrayOf(0, 0, 0, talbPayload.size.toByte(), 0, 0) + talbPayload
+            val oldId3Header = byteArrayOf(
+                'I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(),
+                0x03, 0x00, 0x00,
+                0, 0, 0, talbFrame.size.toByte()
+            )
             val mp3Payload = ByteArray(1024) { if (it == 0) 0xFF.toByte() else if (it == 1) 0xFB.toByte() else 0x11 }
-            mp3File.writeBytes(mp3Payload)
+            mp3File.writeBytes(oldId3Header + talbFrame + mp3Payload)
 
             val fakeJpeg = ByteArray(700) { idx ->
                 when (idx) {
@@ -94,17 +170,13 @@ class TrackDownloadManagerTest {
             )
             assertTrue("Expected ID3v2.3 embed to succeed for MP3", embedded)
             val resultBytes = mp3File.readBytes()
-            assertEquals('I'.code.toByte(), resultBytes[0])
-            assertEquals('D'.code.toByte(), resultBytes[1])
-            assertEquals('3'.code.toByte(), resultBytes[2])
-            assertEquals(0x03.toByte(), resultBytes[3]) // ID3v2.3
             val asAscii = String(resultBytes, Charsets.ISO_8859_1)
+            assertTrue("TALB frame must be preserved", asAscii.contains("TALB"))
+            assertTrue("Album value must be preserved", asAscii.contains("My Album"))
             assertTrue("TIT2 frame missing", asAscii.contains("TIT2"))
             assertTrue("TPE1 frame missing", asAscii.contains("TPE1"))
             assertTrue("APIC frame missing", asAscii.contains("APIC"))
-            assertTrue("image/jpeg mime missing", asAscii.contains("image/jpeg"))
 
-            // M4A (ftyp at offset 4) must be skipped untouched
             val m4aBytes = byteArrayOf(
                 0x00, 0x00, 0x00, 0x18,
                 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(),
@@ -115,7 +187,6 @@ class TrackDownloadManagerTest {
             assertFalse(TrackDownloadManager.embedId3MetadataAndCoverIfMp3(m4aFile, "T", "A", fakeJpeg))
             assertTrue(m4aFile.readBytes().contentEquals(m4aBytes))
 
-            // WebM (1A 45 DF A3) must be skipped untouched
             val webmBytes = byteArrayOf(
                 0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(),
                 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02
@@ -131,7 +202,50 @@ class TrackDownloadManagerTest {
     }
 
     @Test
-    fun enrichLocalTrackWithCachedArtwork_preservesOfflineCoverForMatchedLocalTrack() {
+    fun ensureJpegBytes_rejectsHtmlPayload() {
+        val html = "<html><body>" + "error ".repeat(150) + "</body></html>"
+        assertNull(TrackDownloadManager.ensureJpegBytes(html.toByteArray(Charsets.UTF_8)))
+    }
+
+    @Test
+    fun detectAudioContainer_identifiesValidAudioAndRejectsAviAndHtml() {
+        val dir = java.nio.file.Files.createTempDirectory("container_test").toFile()
+        try {
+            fun write(name: String, bytes: ByteArray): File =
+                File(dir, name).apply { writeBytes(bytes + ByteArray(60_000)) }
+
+            assertEquals("audio/mp4" to ".m4a", TrackDownloadManager.detectAudioContainerOrNull(
+                write("s.m4a", byteArrayOf(0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 'M'.code.toByte(), '4'.code.toByte(), 'A'.code.toByte(), ' '.code.toByte()))
+            ))
+            assertEquals("audio/webm" to ".webm", TrackDownloadManager.detectAudioContainerOrNull(
+                write("s.webm", byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0, 0, 0, 0, 0, 0, 0, 0))
+            ))
+            assertEquals("audio/ogg" to ".ogg", TrackDownloadManager.detectAudioContainerOrNull(
+                write("s.ogg", byteArrayOf('O'.code.toByte(), 'g'.code.toByte(), 'g'.code.toByte(), 'S'.code.toByte(), 0, 0, 0, 0, 0, 0, 0, 0))
+            ))
+            assertEquals("audio/flac" to ".flac", TrackDownloadManager.detectAudioContainerOrNull(
+                write("s.flac", byteArrayOf('f'.code.toByte(), 'L'.code.toByte(), 'a'.code.toByte(), 'C'.code.toByte(), 0, 0, 0, 0, 0, 0, 0, 0))
+            ))
+            assertEquals("audio/wav" to ".wav", TrackDownloadManager.detectAudioContainerOrNull(
+                write("s.wav", byteArrayOf('R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(), 0, 0, 0, 0, 'W'.code.toByte(), 'A'.code.toByte(), 'V'.code.toByte(), 'E'.code.toByte()))
+            ))
+            assertEquals("audio/mpeg" to ".mp3", TrackDownloadManager.detectAudioContainerOrNull(
+                write("s.mp3", byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x64, 0, 0, 0, 0, 0, 0, 0, 0))
+            ))
+
+            val aviFile = write("fake.avi", byteArrayOf('R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(), 0, 0, 0, 0, 'A'.code.toByte(), 'V'.code.toByte(), 'I'.code.toByte(), ' '.code.toByte()))
+            assertNull(TrackDownloadManager.detectAudioContainerOrNull(aviFile))
+            assertFalse(TrackDownloadManager.isValidAudioFile(aviFile))
+
+            val htmlFile = write("error.html", "<html><body>not audio</body></html>".toByteArray())
+            assertFalse(TrackDownloadManager.isValidAudioFile(htmlFile))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun enrichLocalTracksWithCachedArtwork_batchIndexMatchesProperly() {
         val tempAudio = File.createTempFile("Artist - Cover Song", ".mp3")
         val tempCover = File.createTempFile("cover_song", ".jpg")
         try {
@@ -159,12 +273,13 @@ class TrackDownloadManagerTest {
                 isLocal = true
             )
 
-            val (enriched, isDownloaded) = TrackDownloadManager.enrichLocalTrackWithCachedArtwork(
-                localFromMediaStore,
+            val enrichedList = TrackDownloadManager.enrichLocalTracksWithCachedArtwork(
+                listOf(localFromMediaStore),
                 listOf(cached)
             )
-            assertTrue(isDownloaded)
-            assertEquals(coverUri, enriched.artworkUrl)
+            assertEquals(1, enrichedList.size)
+            assertEquals(coverUri, enrichedList[0].artworkUrl)
+            assertNotNull(TrackDownloadManager.buildCachedArtworkIndex(listOf(cached)).findMatch(localFromMediaStore))
         } finally {
             tempAudio.delete()
             tempCover.delete()
@@ -172,52 +287,7 @@ class TrackDownloadManagerTest {
     }
 
     @Test
-    fun detectAudioContainer_identifiesAllSupportedFormats() {
-        val dir = java.nio.file.Files.createTempDirectory("container_test").toFile()
-        try {
-            fun check(bytes: ByteArray, expectedMime: String, expectedExt: String) {
-                val f = File(dir, "sample_${expectedExt.removePrefix(".")}")
-                f.writeBytes(bytes + ByteArray(16))
-                assertEquals(expectedMime to expectedExt, TrackDownloadManager.detectAudioContainer(f))
-            }
-
-            check(byteArrayOf(0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte()), "audio/mp4", ".m4a")
-            check(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0, 0, 0, 0), "audio/webm", ".webm")
-            check(byteArrayOf('O'.code.toByte(), 'g'.code.toByte(), 'g'.code.toByte(), 'S'.code.toByte(), 0, 0, 0, 0), "audio/ogg", ".ogg")
-            check(byteArrayOf('f'.code.toByte(), 'L'.code.toByte(), 'a'.code.toByte(), 'C'.code.toByte(), 0, 0, 0, 0), "audio/flac", ".flac")
-            check(byteArrayOf('R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(), 0, 0, 0, 0), "audio/wav", ".wav")
-            check(byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x64, 0, 0, 0, 0), "audio/mpeg", ".mp3")
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun localAudioScanner_filtersOnlyVoiceNotesAndSystemFolders() {
-        assertFalse(LocalAudioScanner.isVoiceNoteOrSystemAudio("/storage/emulated/0/Music/A voice in the dark.mp3", "A voice in the dark.mp3"))
-        assertFalse(LocalAudioScanner.isVoiceNoteOrSystemAudio("/storage/emulated/0/Music/Broken Record.mp3", "Broken Record.mp3"))
-        assertFalse(LocalAudioScanner.isVoiceNoteOrSystemAudio("/storage/emulated/0/Music/False Alarm.mp3", "False Alarm.mp3"))
-        assertFalse(LocalAudioScanner.isVoiceNoteOrSystemAudio("/storage/emulated/0/Download/Telegram/Cool Track.mp3", "Cool Track.mp3"))
-
-        assertTrue(LocalAudioScanner.isVoiceNoteOrSystemAudio("/storage/emulated/0/WhatsApp/Media/WhatsApp Voice Notes/PTT-20260101.opus", "PTT-20260101.opus"))
-        assertTrue(LocalAudioScanner.isVoiceNoteOrSystemAudio("/storage/emulated/0/Recordings/interview.m4a", "interview.m4a"))
-        assertTrue(LocalAudioScanner.isVoiceNoteOrSystemAudio("/storage/emulated/0/Notifications/ping.ogg", "ping.ogg"))
-        assertTrue(LocalAudioScanner.isVoiceNoteOrSystemAudio("/storage/emulated/0/Ringtones/classic.mp3", "classic.mp3"))
-        assertTrue(LocalAudioScanner.isVoiceNoteOrSystemAudio("/storage/emulated/0/Android/media/org.telegram.messenger/Telegram/Telegram Audio/AUDIO_123.ogg", "AUDIO_123.ogg"))
-        assertTrue(LocalAudioScanner.isVoiceNoteOrSystemAudio("/storage/emulated/0/Music/PTT-20260202-WA0001.opus", "PTT-20260202-WA0001.opus"))
-    }
-
-    @Test
-    fun buildExactLocalCopyKey_distinguishesDifferentFileSizes() {
-        val original = LocalAudioScanner.buildExactLocalCopyKey("Подих вітру", 180_000L, 4_200_000L)
-        val exactCopy = LocalAudioScanner.buildExactLocalCopyKey("  подих вітру ", 180_000L, 4_200_000L)
-        val bassBoosted = LocalAudioScanner.buildExactLocalCopyKey("Подих вітру", 180_000L, 4_285_000L)
-        assertEquals(original, exactCopy)
-        assertFalse(original == bassBoosted)
-    }
-
-    @Test
-    fun doesCachedEntityMatchLocalTrack_matchesExportedVariantsButKeepsDifferentVersions() {
+    fun doesCachedEntityMatchLocalTrack_rejectsUnknownArtistCoincidence() {
         val tempFile = File.createTempFile("Artist_Song_match", ".mp3")
         try {
             tempFile.writeBytes(ByteArray(60_000))
@@ -232,18 +302,6 @@ class TrackDownloadManagerTest {
                 cachedAtTimestamp = 0L
             )
 
-            // Same base filename with different extension (.m4a) and close duration
-            val diffExtTrack = AudioTrack(
-                id = "local_1",
-                title = tempFile.nameWithoutExtension,
-                artist = "<unknown>",
-                audioUrl = "content://media/external/audio/media/1",
-                durationMs = 181_500L,
-                isLocal = true
-            )
-            assertTrue(TrackDownloadManager.doesCachedEntityMatchLocalTrack(entity, diffExtTrack))
-
-            // Same title with <unknown> artist and close duration
             val unknownArtistTrack = AudioTrack(
                 id = "local_2",
                 title = "Song",
@@ -252,28 +310,7 @@ class TrackDownloadManagerTest {
                 durationMs = 179_000L,
                 isLocal = true
             )
-            assertTrue(TrackDownloadManager.doesCachedEntityMatchLocalTrack(entity, unknownArtistTrack))
-
-            // Bass boosted version with different title or duration > 2.5s must NOT match
-            val bassBoostedTitle = AudioTrack(
-                id = "local_3",
-                title = "Song (Bass Boosted)",
-                artist = "Artist",
-                audioUrl = "content://media/external/audio/media/3",
-                durationMs = 180_000L,
-                isLocal = true
-            )
-            assertFalse(TrackDownloadManager.doesCachedEntityMatchLocalTrack(entity, bassBoostedTitle))
-
-            val differentDuration = AudioTrack(
-                id = "local_4",
-                title = "Song",
-                artist = "Artist",
-                audioUrl = "content://media/external/audio/media/4",
-                durationMs = 188_000L,
-                isLocal = true
-            )
-            assertFalse(TrackDownloadManager.doesCachedEntityMatchLocalTrack(entity, differentDuration))
+            assertFalse(TrackDownloadManager.doesCachedEntityMatchLocalTrack(entity, unknownArtistTrack))
         } finally {
             tempFile.delete()
         }

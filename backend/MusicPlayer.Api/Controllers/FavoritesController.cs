@@ -31,17 +31,32 @@ public class FavoritesController : ControllerBase
 
     // GET /api/favorites/tracks
     [HttpGet("tracks")]
-    public async Task<IActionResult> GetFavoriteTracks()
+    public async Task<IActionResult> GetFavoriteTracks(
+        [FromQuery] int? limit = null,
+        [FromQuery] int? offset = null)
     {
         var userId = GetCurrentUserId();
 
         if (userId is null)
             return Unauthorized();
 
-        var tracks = await _db.FavoriteTracks
+        var effectiveOffset = Math.Max(0, offset ?? 0);
+        var effectiveLimit = Math.Clamp(limit ?? 500, 1, 500);
+
+        var baseQuery = _db.FavoriteTracks
             .AsNoTracking()
-            .Where(f => f.UserId == userId)
+            .Where(f => f.UserId == userId);
+
+        var totalCount = await baseQuery.CountAsync();
+        if (Response is not null)
+        {
+            Response.Headers["X-Total-Count"] = totalCount.ToString();
+        }
+
+        var tracks = await baseQuery
             .OrderByDescending(f => f.CreatedAt)
+            .Skip(effectiveOffset)
+            .Take(effectiveLimit)
             .Select(f => new
             {
                 f.Id,

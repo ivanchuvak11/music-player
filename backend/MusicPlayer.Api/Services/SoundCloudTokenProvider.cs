@@ -16,6 +16,7 @@ public sealed class SoundCloudTokenProvider
 
     private string? _scrapedClientId;
     private DateTimeOffset _clientIdExpiresAt;
+    private long _configuredClientIdInvalidatedUntilTicks;
 
     public SoundCloudTokenProvider(
         IHttpClientFactory httpClientFactory,
@@ -28,7 +29,8 @@ public sealed class SoundCloudTokenProvider
     public async Task<string> GetClientIdAsync(CancellationToken cancellationToken = default)
     {
         var configuredClientId = _configuration["SoundCloud:ClientId"];
-        if (!string.IsNullOrWhiteSpace(configuredClientId))
+        var invalidatedUntil = new DateTimeOffset(Interlocked.Read(ref _configuredClientIdInvalidatedUntilTicks), TimeSpan.Zero);
+        if (!string.IsNullOrWhiteSpace(configuredClientId) && DateTimeOffset.UtcNow >= invalidatedUntil)
             return configuredClientId;
 
         if (HasValidCachedClientId())
@@ -96,6 +98,12 @@ public sealed class SoundCloudTokenProvider
     {
         _scrapedClientId = null;
         _clientIdExpiresAt = DateTimeOffset.MinValue;
+        if (!string.IsNullOrWhiteSpace(_configuration["SoundCloud:ClientId"]))
+        {
+            Interlocked.Exchange(
+                ref _configuredClientIdInvalidatedUntilTicks,
+                DateTimeOffset.UtcNow.AddMinutes(15).UtcTicks);
+        }
     }
 
     public async Task<string> GetAccessTokenAsync(

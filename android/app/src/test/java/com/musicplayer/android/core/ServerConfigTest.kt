@@ -1,16 +1,28 @@
 package com.musicplayer.android.core
 
 import com.musicplayer.android.core.network.ServerConfig
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServerConfigTest {
 
     @Test
-    fun testDefaultBaseUrlFormat() {
-        assertTrue(ServerConfig.DEFAULT_LOCAL_BASE_URL.startsWith("http"))
+    fun testDefaultBaseUrlUsesHttps() {
+        assertTrue(ServerConfig.PRODUCTION_BASE_URL.startsWith("https://"))
+        assertTrue(ServerConfig.DEFAULT_LOCAL_BASE_URL.startsWith("https://"))
         assertTrue(ServerConfig.DEFAULT_LOCAL_BASE_URL.endsWith("/"))
+    }
+
+    @Test
+    fun testIsSecureOrLoopbackUrl() {
+        assertTrue(ServerConfig.isSecureOrLoopbackUrl("https://api.example.com/v1".toHttpUrl()))
+        assertTrue(ServerConfig.isSecureOrLoopbackUrl("http://localhost:5116/api".toHttpUrl()))
+        assertTrue(ServerConfig.isSecureOrLoopbackUrl("http://127.0.0.1:5116/api".toHttpUrl()))
+        assertTrue(ServerConfig.isSecureOrLoopbackUrl("http://10.0.2.2:5116/api".toHttpUrl()))
+        assertFalse(ServerConfig.isSecureOrLoopbackUrl("http://89.168.123.71:5116/api".toHttpUrl()))
     }
 
     @Test

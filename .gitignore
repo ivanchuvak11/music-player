@@ -17,10 +17,16 @@ local.properties
 # VS Code
 .vscode/
 
-# Environment / secrets
+# Environment / secrets / binaries
 .env
 .env.*
+!.env.example
 appsettings.Development.json
+cookies.txt
+*.db
+*.db-shm
+*.db-wal
+*.apk
 
 # OS
 .DS_Store

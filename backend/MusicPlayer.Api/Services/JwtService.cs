@@ -66,5 +66,12 @@ public class JwtService
             .TrimEnd('=');
     }
 
+    public static string HashRefreshToken(string refreshToken)
+    {
+        var normalized = refreshToken.Trim();
+        var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
+        return Convert.ToHexString(hashBytes).ToLowerInvariant();
+    }
+
     public int GetAccessTokenExpirationSeconds() => 7200;
 }

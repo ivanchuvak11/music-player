@@ -11,7 +11,7 @@ interface CachedTrackDao {
     @Query("SELECT * FROM cached_tracks ORDER BY cachedAtTimestamp DESC")
     fun getAllCachedTracks(): Flow<List<CachedTrackEntity>>
 
-    @Query("SELECT * FROM cached_tracks WHERE title LIKE '%' || :query || '%' OR artist LIKE '%' || :query || '%' ORDER BY cachedAtTimestamp DESC")
+    @Query("SELECT * FROM cached_tracks WHERE localFilePath IS NOT NULL AND (title LIKE '%' || :query || '%' ESCAPE '\\' OR artist LIKE '%' || :query || '%' ESCAPE '\\') ORDER BY cachedAtTimestamp DESC")
     fun searchCachedTracks(query: String): Flow<List<CachedTrackEntity>>
 
     @Query("SELECT * FROM cached_tracks WHERE id = :id LIMIT 1")
@@ -25,6 +25,9 @@ interface CachedTrackDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMetadataIfAbsent(track: CachedTrackEntity)
+
+    @Query("UPDATE cached_tracks SET artworkUrl = :artworkUrl WHERE id = :id")
+    suspend fun updateArtworkUrl(id: String, artworkUrl: String): Int
 
     @Query("DELETE FROM cached_tracks WHERE id = :id")
     suspend fun deleteTrack(id: String)

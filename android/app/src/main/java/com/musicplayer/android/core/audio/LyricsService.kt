@@ -3,12 +3,21 @@ package com.musicplayer.android.core.audio
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
+import com.musicplayer.android.core.network.BoundedHttpReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.text.Normalizer
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -150,8 +159,8 @@ class LyricsService(
 
             var anySourceResponded = false
             var lastError: Exception? = null
-            suspend fun <T> runStep(block: () -> T?): T? {
-                kotlin.coroutines.coroutineContext.ensureActive()
+            suspend fun <T> runStep(block: suspend () -> T?): T? {
+                coroutineContext.ensureActive()
                 return try {
                     block().also { anySourceResponded = true }
                 } catch (e: CancellationException) {
@@ -538,21 +547,53 @@ class LyricsService(
         return if (stripped.length >= 2 && stripped != cleanTitle) stripped else cleanTitle
     }
 
-    private fun executeLrcLibGet(url: okhttp3.HttpUrl): String? {
+    private suspend fun <T> executeCancellableRequest(
+        request: Request,
+        handleResponse: (okhttp3.Response) -> T
+    ): T = suspendCancellableCoroutine { cont ->
+        val call = httpClient.newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: IOException) {
+                if (cont.isActive) {
+                    cont.resumeWithException(e)
+                }
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                try {
+                    val value = response.use(handleResponse)
+                    if (cont.isActive) {
+                        cont.resume(value)
+                    }
+                } catch (t: Throwable) {
+                    if (cont.isActive) {
+                        cont.resumeWithException(t)
+                    }
+                }
+            }
+        })
+    }
+
+    private suspend fun executeLrcLibGet(url: okhttp3.HttpUrl): String? {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
             .get()
             .build()
 
-        httpClient.newCall(request).execute().use { response ->
-            if (response.code == 404) return null
-            if (!response.isSuccessful) throw IOException("LRCLIB HTTP ${response.code}")
-            return response.body?.string()?.takeIf { it.isNotBlank() }
+        return executeCancellableRequest(request) { response ->
+            if (response.code == 404) null
+            else if (!response.isSuccessful) throw IOException("LRCLIB HTTP ${response.code}")
+            else response.body?.let { body ->
+                BoundedHttpReader.readBytesLimited(body, MAX_LYRICS_RESPONSE_BYTES)
+                    ?.toString(Charsets.UTF_8)
+                    ?.takeIf { it.isNotBlank() }
+            }
         }
     }
 
-    private fun queryExact(query: NormalizedLyricsQuery, durationMs: Long): LrcLibTrackDto? {
+    private suspend fun queryExact(query: NormalizedLyricsQuery, durationMs: Long): LrcLibTrackDto? {
         val artistVariants = listOf(query.artistName, query.primaryArtistName)
             .filter { it.isNotBlank() }
             .distinct()
@@ -562,6 +603,7 @@ class LyricsService(
 
         for (artist in artistVariants) {
             for (track in trackVariants) {
+                coroutineContext.ensureActive()
                 val urlBuilder = "$baseUrl/api/get".toHttpUrlOrNull()?.newBuilder() ?: continue
                 urlBuilder.addQueryParameter("track_name", track)
                 urlBuilder.addQueryParameter("artist_name", artist)
@@ -582,7 +624,7 @@ class LyricsService(
         return null
     }
 
-    private fun querySearchCandidates(query: NormalizedLyricsQuery, durationMs: Long): List<LrcLibTrackDto> {
+    private suspend fun querySearchCandidates(query: NormalizedLyricsQuery, durationMs: Long): List<LrcLibTrackDto> {
         val pairs = buildList {
             if (query.artistName.isNotBlank()) {
                 add(query.trackName to query.artistName)
@@ -598,6 +640,7 @@ class LyricsService(
         }.distinct()
 
         for ((track, artist) in pairs) {
+            coroutineContext.ensureActive()
             val urlBuilder = "$baseUrl/api/search".toHttpUrlOrNull()?.newBuilder() ?: continue
             if (artist != null) {
                 urlBuilder.addQueryParameter("track_name", track)
@@ -629,10 +672,10 @@ class LyricsService(
         return emptyList()
     }
 
-    private fun querySearch(query: NormalizedLyricsQuery, durationMs: Long): LrcLibTrackDto? =
+    private suspend fun querySearch(query: NormalizedLyricsQuery, durationMs: Long): LrcLibTrackDto? =
         querySearchCandidates(query, durationMs).firstOrNull()
 
-    private fun queryBroadSearchCandidates(query: NormalizedLyricsQuery, durationMs: Long): List<LrcLibTrackDto> {
+    private suspend fun queryBroadSearchCandidates(query: NormalizedLyricsQuery, durationMs: Long): List<LrcLibTrackDto> {
         val queriesToTry = buildList {
             if (query.artistName.isNotBlank()) {
                 add("${query.artistName} ${query.trackName}".trim())
@@ -656,6 +699,7 @@ class LyricsService(
 
         val allCollected = mutableListOf<LrcLibTrackDto>()
         for (q in queriesToTry) {
+            coroutineContext.ensureActive()
             val urlBuilder = "$baseUrl/api/search".toHttpUrlOrNull()?.newBuilder() ?: continue
             urlBuilder.addQueryParameter("q", q)
 
@@ -684,7 +728,7 @@ class LyricsService(
         return emptyList()
     }
 
-    private fun queryBroadSearch(query: NormalizedLyricsQuery, durationMs: Long): LrcLibTrackDto? =
+    private suspend fun queryBroadSearch(query: NormalizedLyricsQuery, durationMs: Long): LrcLibTrackDto? =
         queryBroadSearchCandidates(query, durationMs).firstOrNull()
 
     /**
@@ -922,7 +966,7 @@ class LyricsService(
      * Fallback source with strong coverage of Japanese / Chinese / Korean / Eastern European and
      * western tracks. Fetches both NetEase `yrc` word-by-word karaoke (`yv=1`) and `lrc` line-sync.
      */
-    private fun queryNetEase(query: NormalizedLyricsQuery, durationMs: Long): LrcLibTrackDto? {
+    private suspend fun queryNetEase(query: NormalizedLyricsQuery, durationMs: Long): LrcLibTrackDto? {
         val targetSec = if (durationMs > 0L) durationMs / 1000.0 else null
         val primaryArt = query.primaryArtistName.ifBlank { query.artistName }
         val baseTitle = query.baseTrackName.ifBlank { query.trackName }
@@ -939,6 +983,7 @@ class LyricsService(
         }.filter { it.isNotBlank() }.distinct()
 
         for (q in queries) {
+            coroutineContext.ensureActive()
             val searchUrl = "$neteaseBaseUrl/api/search/get".toHttpUrlOrNull()?.newBuilder()
                 ?.addQueryParameter("s", q)
                 ?.addQueryParameter("type", "1")
@@ -989,6 +1034,7 @@ class LyricsService(
 
             var plainCandidate: LrcLibTrackDto? = null
             for ((id, _, meta) in best.take(5)) {
+                coroutineContext.ensureActive()
                 val lyricUrl = "$neteaseBaseUrl/api/song/lyric?id=$id&lv=1&kv=1&tv=-1&yv=1"
                 val lyricJson = neteaseGet(lyricUrl) as? JsonObject ?: continue
 
@@ -1046,7 +1092,7 @@ class LyricsService(
      * Last-resort plain-lyrics lookup via `api.lyrics.ovh/v1/{artist}/{title}` when LRCLIB & NetEase
      * both miss. Requires a known artist name to avoid spurious matches.
      */
-    private fun queryLyricsOvh(query: NormalizedLyricsQuery): LrcLibTrackDto? {
+    private suspend fun queryLyricsOvh(query: NormalizedLyricsQuery): LrcLibTrackDto? {
         val base = lyricsOvhBaseUrl?.takeIf { it.isNotBlank() } ?: return null
         if (query.artistName.isBlank() || query.trackName.isBlank()) return null
 
@@ -1059,6 +1105,7 @@ class LyricsService(
 
         for (artist in artistVariants) {
             for (title in titleVariants) {
+                coroutineContext.ensureActive()
                 val url = base.toHttpUrlOrNull()?.newBuilder()
                     ?.addPathSegment("v1")
                     ?.addPathSegment(artist)
@@ -1071,10 +1118,14 @@ class LyricsService(
                     .get()
                     .build()
 
-                val body = httpClient.newCall(request).execute().use { response ->
+                val body = executeCancellableRequest(request) { response ->
                     if (response.code == 404) null
                     else if (!response.isSuccessful) throw IOException("Lyrics.ovh HTTP ${response.code}")
-                    else response.body?.string()?.takeIf { it.isNotBlank() }
+                    else response.body?.let { respBody ->
+                        BoundedHttpReader.readBytesLimited(respBody, MAX_LYRICS_RESPONSE_BYTES)
+                            ?.toString(Charsets.UTF_8)
+                            ?.takeIf { it.isNotBlank() }
+                    }
                 } ?: continue
 
                 val obj = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: continue
@@ -1099,17 +1150,21 @@ class LyricsService(
             compact.contains("纯音乐，请欣赏")
     }
 
-    private fun neteaseGet(url: String): JsonElement? {
+    private suspend fun neteaseGet(url: String): JsonElement? {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36")
             .header("Referer", "$neteaseBaseUrl/")
             .get()
             .build()
-        return httpClient.newCall(request).execute().use { response ->
-            if (response.code == 404) return@use null
+        return executeCancellableRequest(request) { response ->
+            if (response.code == 404) return@executeCancellableRequest null
             if (!response.isSuccessful) throw IOException("NetEase HTTP ${response.code}")
-            val body = response.body?.string()?.takeIf { it.isNotBlank() } ?: return@use null
+            val body = response.body?.let { respBody ->
+                BoundedHttpReader.readBytesLimited(respBody, MAX_LYRICS_RESPONSE_BYTES)
+                    ?.toString(Charsets.UTF_8)
+                    ?.takeIf { it.isNotBlank() }
+            } ?: return@executeCancellableRequest null
             runCatching { json.parseToJsonElement(body) }.getOrNull()
         }
     }
@@ -1140,10 +1195,19 @@ class LyricsService(
         instrumental || !lyricsfile.isNullOrBlank() || !syncedLyrics.isNullOrBlank() || !plainLyrics.isNullOrBlank()
 
     private fun readFromCache(cacheKey: String): LyricsFetchResult? {
-        val file = lyricsCacheDir?.let { File(it, "$cacheKey.json") } ?: return null
-        if (!file.isFile) return null
+        val dir = lyricsCacheDir ?: return null
+        val file = File(dir, "$cacheKey.json")
+        val lock = cacheWriteLocks.computeIfAbsent(cacheKey) { Any() }
+        val text = synchronized(lock) {
+            if (!file.isFile) return null
+            try {
+                file.readText(Charsets.UTF_8)
+            } catch (_: Exception) {
+                return null
+            }
+        }
         return try {
-            val payload = json.decodeFromString<CachedLyricsPayload>(file.readText(Charsets.UTF_8))
+            val payload = json.decodeFromString<CachedLyricsPayload>(text)
             if (payload.notFound) {
                 val ageMs = nowMs() - payload.cachedAtMs
                 if (ageMs in 0L until NOT_FOUND_TTL_MS) {
@@ -1195,12 +1259,42 @@ class LyricsService(
 
     private fun writeToCache(cacheKey: String, payload: CachedLyricsPayload) {
         val dir = lyricsCacheDir ?: return
-        val file = File(dir, "$cacheKey.json")
-        try {
-            file.writeText(json.encodeToString(payload), Charsets.UTF_8)
-            trimDiskCache(dir)
-        } catch (_: Exception) {
-            // Disk cache failure is non-fatal
+        val target = File(dir, "$cacheKey.json")
+        val encoded = json.encodeToString(payload)
+        val lock = cacheWriteLocks.computeIfAbsent(cacheKey) { Any() }
+        synchronized(lock) {
+            var tmp: File? = null
+            try {
+                dir.mkdirs()
+                tmp = File(dir, "$cacheKey.${Thread.currentThread().id}.${System.nanoTime()}.tmp")
+                tmp.writeText(encoded, Charsets.UTF_8)
+                try {
+                    Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                } catch (_: Exception) {
+                    if (target.exists()) target.delete()
+                    if (!tmp.renameTo(target)) {
+                        target.writeText(encoded, Charsets.UTF_8)
+                    }
+                }
+                trimDiskCache(dir)
+            } catch (_: Exception) {
+                // Disk cache failure is non-fatal
+            } finally {
+                if (tmp != null && tmp.exists()) {
+                    runCatching { tmp.delete() }
+                }
+            }
         }
     }
 
@@ -1235,7 +1329,9 @@ class LyricsService(
         const val DEFAULT_BASE_URL = "https://lrclib.net"
         const val DEFAULT_LYRICS_OVH_BASE_URL = "https://api.lyrics.ovh"
         private const val MAX_CACHE_FILES = 250
+        private const val MAX_LYRICS_RESPONSE_BYTES = 2L * 1024L * 1024L
         private const val NOT_FOUND_TTL_MS = 3L * 24L * 60L * 60L * 1000L
+        private val cacheWriteLocks = ConcurrentHashMap<String, Any>()
         private const val MIN_TITLE_SIMILARITY = 0.6
         private const val MIN_ARTIST_SIMILARITY = 0.5
         private const val MAX_DURATION_DIFF_SEC = 18.0

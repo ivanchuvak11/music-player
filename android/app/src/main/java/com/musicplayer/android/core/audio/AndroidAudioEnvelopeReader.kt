@@ -34,6 +34,7 @@ object AndroidAudioEnvelopeReader {
 
     private const val TAG = "AudioEnvelopeReader"
     private const val MAX_DOWNLOAD_BYTES = 8_500_000L
+    private const val MAX_PLAYLIST_TEXT_BYTES = 2L * 1024L * 1024L
     private const val CHUNK_BYTES = 1_048_576L // 1 MB range chunks for fast fetch without CDN throttle
     private const val MAX_SCAN_DURATION_US = 360_000_000L // Cap decode at 6 min
     private const val EXTRACT_TIMEOUT_MS = 28_000L
@@ -216,13 +217,17 @@ object AndroidAudioEnvelopeReader {
                     .header("User-Agent", BROWSER_UA)
                     .get()
                     .build()
+                val activeContext = coroutineContext
                 client.newCall(req).execute().use respUse@{ resp ->
                     if (!resp.isSuccessful) return@respUse
-                    val bytes = resp.body?.bytes() ?: return@respUse
-                    val toWrite = minOf(bytes.size.toLong(), MAX_DOWNLOAD_BYTES - written).toInt()
-                    if (toWrite > 0) {
-                        fos.write(bytes, 0, toWrite)
-                        written += toWrite
+                    val body = resp.body ?: return@respUse
+                    body.byteStream().use { ins ->
+                        written += copyStreamBounded(
+                            input = ins,
+                            output = fos,
+                            maxBytes = MAX_DOWNLOAD_BYTES - written,
+                            onChunkRead = { activeContext.ensureActive() }
+                        )
                     }
                 }
             }
@@ -302,6 +307,27 @@ object AndroidAudioEnvelopeReader {
         }
     }
 
+    internal fun copyStreamBounded(
+        input: java.io.InputStream,
+        output: java.io.OutputStream,
+        maxBytes: Long,
+        onChunkRead: () -> Unit = {}
+    ): Long {
+        if (maxBytes <= 0L) return 0L
+        val buf = ByteArray(65_536)
+        var written = 0L
+        while (written < maxBytes) {
+            onChunkRead()
+            val remaining = maxBytes - written
+            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+            val n = input.read(buf, 0, toRead)
+            if (n == -1) break
+            output.write(buf, 0, n)
+            written += n
+        }
+        return written
+    }
+
     private fun fetchText(client: OkHttpClient, url: String): String? {
         val req = Request.Builder()
             .url(url)
@@ -309,7 +335,14 @@ object AndroidAudioEnvelopeReader {
             .get()
             .build()
         return client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) null else resp.body?.string()
+            if (!resp.isSuccessful) {
+                null
+            } else {
+                val body = resp.body ?: return@use null
+                com.musicplayer.android.core.network.BoundedHttpReader
+                    .readBytesLimited(body, MAX_PLAYLIST_TEXT_BYTES)
+                    ?.toString(Charsets.UTF_8)
+            }
         }
     }
 

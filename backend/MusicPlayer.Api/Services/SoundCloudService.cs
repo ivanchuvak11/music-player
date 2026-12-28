@@ -14,6 +14,8 @@ public class SoundCloudService
     private readonly CacheService _cache;
     private readonly ILogger<SoundCloudService> _logger;
 
+    private readonly record struct StreamResolveResult(string? Url, HttpStatusCode? ErrorStatus);
+
     public SoundCloudService(
         HttpClient httpClient,
         IHttpClientFactory httpClientFactory,
@@ -33,6 +35,8 @@ public class SoundCloudService
         int limit = 20,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (string.IsNullOrWhiteSpace(query))
             return new List<SoundCloudTrackDto>();
 
@@ -44,22 +48,7 @@ public class SoundCloudService
         return await _cache.GetOrCreateAsync(
             cacheKey,
             TimeSpan.FromMinutes(5),
-            async () =>
-            {
-                try
-                {
-                    return await FetchSearchAsync(query, limit, cancellationToken);
-                }
-                catch (ExternalServiceConfigurationException)
-                {
-                    // SoundCloud credentials not provided in dev environment
-                    return new List<SoundCloudTrackDto>();
-                }
-                catch (Exception)
-                {
-                    return new List<SoundCloudTrackDto>();
-                }
-            },
+            () => FetchSearchAsync(query, limit, cancellationToken),
             cancellationToken);
     }
 
@@ -67,6 +56,8 @@ public class SoundCloudService
         string trackId,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (string.IsNullOrWhiteSpace(trackId))
             return null;
 
@@ -85,25 +76,43 @@ public class SoundCloudService
         string? rangeHeader,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (string.IsNullOrWhiteSpace(trackId))
             throw new ArgumentException("Track ID is required.", nameof(trackId));
 
         trackId = trackId.Trim();
+        var cacheKey = $"soundcloud:stream:{trackId}";
+        HttpStatusCode? resolveErrorStatus = null;
 
-        // Retrieve or resolve direct audio stream URL with 30m cache (CDN signatures expire in ~2h)
+        // Retrieve or resolve direct audio stream URL with 30m cache (CDN signatures expire in ~2h).
+        // Errors are intentionally never cached.
         var streamUrl = await _cache.GetOrCreateAsync<string?>(
-            $"soundcloud:stream:{trackId}",
+            cacheKey,
             TimeSpan.FromMinutes(30),
-            () => ResolveStreamUrlAsync(trackId, cancellationToken),
+            async () =>
+            {
+                var result = await ResolveStreamUrlAsync(trackId, cancellationToken);
+                resolveErrorStatus = result.ErrorStatus;
+                return result.Url;
+            },
             cancellationToken);
 
         if (string.IsNullOrWhiteSpace(streamUrl))
         {
-            return new HttpResponseMessage(HttpStatusCode.NotFound)
+            var statusCode = resolveErrorStatus is HttpStatusCode.TooManyRequests
+                or HttpStatusCode.ServiceUnavailable
+                or >= HttpStatusCode.InternalServerError
+                ? resolveErrorStatus.Value
+                : HttpStatusCode.NotFound;
+
+            return new HttpResponseMessage(statusCode)
             {
                 Content = JsonContent.Create(new
                 {
-                    message = "SoundCloud stream URL is not available."
+                    message = statusCode == HttpStatusCode.NotFound
+                        ? "SoundCloud stream URL is not available."
+                        : "SoundCloud stream is temporarily unavailable."
                 })
             };
         }
@@ -117,25 +126,39 @@ public class SoundCloudService
             HttpCompletionOption.ResponseHeadersRead,
             cancellationToken);
 
-        // If direct stream URL expired or forbidden, invalidate stream cache and retry once
+        // If direct stream URL expired or forbidden, invalidate stream cache, resolve fresh URL, cache it, and retry once
         if (response.StatusCode == HttpStatusCode.Forbidden || response.StatusCode == HttpStatusCode.Gone)
         {
             response.Dispose();
-            await _cache.RemoveAsync($"soundcloud:stream:{trackId}");
+            await _cache.RemoveAsync(cacheKey, cancellationToken);
 
-            var freshStreamUrl = await ResolveStreamUrlAsync(trackId, cancellationToken);
-            if (string.IsNullOrWhiteSpace(freshStreamUrl))
+            var freshResult = await ResolveStreamUrlAsync(trackId, cancellationToken);
+            if (string.IsNullOrWhiteSpace(freshResult.Url))
             {
-                return new HttpResponseMessage(HttpStatusCode.NotFound)
+                var statusCode = freshResult.ErrorStatus is HttpStatusCode.TooManyRequests
+                    or HttpStatusCode.ServiceUnavailable
+                    or >= HttpStatusCode.InternalServerError
+                    ? freshResult.ErrorStatus.Value
+                    : HttpStatusCode.NotFound;
+
+                return new HttpResponseMessage(statusCode)
                 {
                     Content = JsonContent.Create(new
                     {
-                        message = "SoundCloud stream URL is no longer valid."
+                        message = statusCode == HttpStatusCode.NotFound
+                            ? "SoundCloud stream URL is no longer valid."
+                            : "SoundCloud stream is temporarily unavailable."
                     })
                 };
             }
 
-            var retryRequest = new HttpRequestMessage(HttpMethod.Get, freshStreamUrl);
+            await _cache.SetAsync(
+                cacheKey,
+                freshResult.Url,
+                TimeSpan.FromMinutes(30),
+                cancellationToken);
+
+            var retryRequest = new HttpRequestMessage(HttpMethod.Get, freshResult.Url);
             retryRequest.ApplyRangeHeader(rangeHeader);
 
             return await streamClient.SendAsync(
@@ -155,42 +178,54 @@ public class SoundCloudService
         var clientId = await _tokenProvider.GetClientIdAsync(cancellationToken);
         var url = $"search/tracks?q={Uri.EscapeDataString(query)}&client_id={clientId}&limit={limit}";
 
-        var response = await _httpClient.GetAsync(url, cancellationToken);
+        using var initialResponse = await _httpClient.GetAsync(url, cancellationToken);
+        var response = initialResponse;
+        HttpResponseMessage? retryResponse = null;
 
-        // If unauthorized, refresh client ID once and retry
-        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        try
         {
-            response.Dispose();
-            _tokenProvider.InvalidateClientId();
-            clientId = await _tokenProvider.GetClientIdAsync(cancellationToken);
-            url = $"search/tracks?q={Uri.EscapeDataString(query)}&client_id={clientId}&limit={limit}";
-            response = await _httpClient.GetAsync(url, cancellationToken);
-        }
-
-        response.EnsureSuccessStatusCode();
-
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-
-        var result = new List<SoundCloudTrackDto>();
-        var root = document.RootElement;
-
-        var tracks = root.ValueKind == JsonValueKind.Array
-            ? root.EnumerateArray()
-            : root.TryGetProperty("collection", out var collection) && collection.ValueKind == JsonValueKind.Array
-                ? collection.EnumerateArray()
-                : Enumerable.Empty<JsonElement>();
-
-        foreach (var track in tracks)
-        {
-            var parsed = ParseTrack(track);
-            if (parsed is not null)
+            // If unauthorized, refresh client ID once and retry
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
             {
-                result.Add(parsed);
+                _tokenProvider.InvalidateClientId();
+                clientId = await _tokenProvider.GetClientIdAsync(cancellationToken);
+                url = $"search/tracks?q={Uri.EscapeDataString(query)}&client_id={clientId}&limit={limit}";
+                retryResponse = await _httpClient.GetAsync(url, cancellationToken);
+                response = retryResponse;
             }
-        }
 
-        return result;
+            response.EnsureSuccessStatusCode();
+
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+
+            var result = new List<SoundCloudTrackDto>();
+            var root = document.RootElement;
+
+            var tracks = root.ValueKind == JsonValueKind.Array
+                ? root.EnumerateArray()
+                : root.TryGetProperty("collection", out var collection) && collection.ValueKind == JsonValueKind.Array
+                    ? collection.EnumerateArray()
+                    : Enumerable.Empty<JsonElement>();
+
+            foreach (var track in tracks)
+            {
+                if (result.Count >= limit)
+                    break;
+
+                var parsed = ParseTrack(track);
+                if (parsed is not null)
+                {
+                    result.Add(parsed);
+                }
+            }
+
+            return result;
+        }
+        finally
+        {
+            retryResponse?.Dispose();
+        }
     }
 
     private async Task<SoundCloudTrackDto?> FetchTrackAsync(
@@ -200,110 +235,177 @@ public class SoundCloudService
         var clientId = await _tokenProvider.GetClientIdAsync(cancellationToken);
         var url = $"tracks/{Uri.EscapeDataString(trackId)}?client_id={clientId}";
 
-        var response = await _httpClient.GetAsync(url, cancellationToken);
+        using var initialResponse = await _httpClient.GetAsync(url, cancellationToken);
+        var response = initialResponse;
+        HttpResponseMessage? retryResponse = null;
 
-        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        try
         {
-            response.Dispose();
-            _tokenProvider.InvalidateClientId();
-            clientId = await _tokenProvider.GetClientIdAsync(cancellationToken);
-            url = $"tracks/{Uri.EscapeDataString(trackId)}?client_id={clientId}";
-            response = await _httpClient.GetAsync(url, cancellationToken);
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                _tokenProvider.InvalidateClientId();
+                clientId = await _tokenProvider.GetClientIdAsync(cancellationToken);
+                url = $"tracks/{Uri.EscapeDataString(trackId)}?client_id={clientId}";
+                retryResponse = await _httpClient.GetAsync(url, cancellationToken);
+                response = retryResponse;
+            }
+
+            if (response.StatusCode == HttpStatusCode.NotFound)
+                return null;
+
+            response.EnsureSuccessStatusCode();
+
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+
+            return ParseTrack(document.RootElement);
         }
-
-        if (response.StatusCode == HttpStatusCode.NotFound)
-            return null;
-
-        response.EnsureSuccessStatusCode();
-
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-
-        return ParseTrack(document.RootElement);
+        finally
+        {
+            retryResponse?.Dispose();
+        }
     }
 
-    private async Task<string?> ResolveStreamUrlAsync(
+    private async Task<StreamResolveResult> ResolveStreamUrlAsync(
         string trackId,
         CancellationToken cancellationToken)
     {
         var clientId = await _tokenProvider.GetClientIdAsync(cancellationToken);
         var url = $"tracks/{Uri.EscapeDataString(trackId)}?client_id={clientId}";
 
-        var response = await _httpClient.GetAsync(url, cancellationToken);
-        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        using var initialResponse = await _httpClient.GetAsync(url, cancellationToken);
+        var response = initialResponse;
+        HttpResponseMessage? retryResponse = null;
+
+        List<string> progressiveUrls;
+        List<string> unencryptedHlsUrls;
+
+        try
         {
-            response.Dispose();
-            _tokenProvider.InvalidateClientId();
-            clientId = await _tokenProvider.GetClientIdAsync(cancellationToken);
-            url = $"tracks/{Uri.EscapeDataString(trackId)}?client_id={clientId}";
-            response = await _httpClient.GetAsync(url, cancellationToken);
-        }
-
-        if (!response.IsSuccessStatusCode)
-            return null;
-
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-
-        if (!document.RootElement.TryGetProperty("media", out var media) ||
-            !media.TryGetProperty("transcodings", out var transcodings) ||
-            transcodings.ValueKind != JsonValueKind.Array)
-        {
-            return null;
-        }
-
-        string? progressiveUrl = null;
-        string? unencryptedHlsUrl = null;
-        string? fallbackUrl = null;
-
-        foreach (var transcoding in transcodings.EnumerateArray())
-        {
-            if (!transcoding.TryGetProperty("url", out var transUrlProp))
-                continue;
-
-            var transUrl = transUrlProp.GetString();
-            if (string.IsNullOrWhiteSpace(transUrl))
-                continue;
-
-            var protocol = transcoding.TryGetProperty("format", out var format) &&
-                           format.TryGetProperty("protocol", out var protocolProp)
-                ? protocolProp.GetString() ?? string.Empty
-                : string.Empty;
-
-            var isEncrypted = protocol.Contains("encrypted", StringComparison.OrdinalIgnoreCase) ||
-                              transUrl.Contains("encrypted", StringComparison.OrdinalIgnoreCase);
-
-            if (!isEncrypted && string.Equals(protocol, "progressive", StringComparison.OrdinalIgnoreCase))
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
             {
-                progressiveUrl = transUrl;
-                break;
+                _tokenProvider.InvalidateClientId();
+                clientId = await _tokenProvider.GetClientIdAsync(cancellationToken);
+                url = $"tracks/{Uri.EscapeDataString(trackId)}?client_id={clientId}";
+                retryResponse = await _httpClient.GetAsync(url, cancellationToken);
+                response = retryResponse;
             }
 
-            if (!isEncrypted && protocol.Contains("hls", StringComparison.OrdinalIgnoreCase))
+            if (!response.IsSuccessStatusCode)
             {
-                unencryptedHlsUrl ??= transUrl;
+                _logger.LogWarning(
+                    "SoundCloud track metadata request for {TrackId} returned HTTP {StatusCode}.",
+                    trackId,
+                    (int)response.StatusCode);
+                return new StreamResolveResult(null, response.StatusCode);
             }
 
-            fallbackUrl ??= transUrl;
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+
+            if (!document.RootElement.TryGetProperty("media", out var media) ||
+                !media.TryGetProperty("transcodings", out var transcodings) ||
+                transcodings.ValueKind != JsonValueKind.Array)
+            {
+                return new StreamResolveResult(null, HttpStatusCode.NotFound);
+            }
+
+            progressiveUrls = new List<string>();
+            unencryptedHlsUrls = new List<string>();
+
+            foreach (var transcoding in transcodings.EnumerateArray())
+            {
+                if (!transcoding.TryGetProperty("url", out var transUrlProp))
+                    continue;
+
+                var transUrl = transUrlProp.GetString();
+                if (string.IsNullOrWhiteSpace(transUrl))
+                    continue;
+
+                var protocol = string.Empty;
+                var mimeType = string.Empty;
+
+                if (transcoding.TryGetProperty("format", out var format))
+                {
+                    if (format.TryGetProperty("protocol", out var protocolProp))
+                        protocol = protocolProp.GetString() ?? string.Empty;
+                    if (format.TryGetProperty("mime_type", out var mimeProp))
+                        mimeType = mimeProp.GetString() ?? string.Empty;
+                }
+
+                var isEncrypted =
+                    protocol.Contains("encrypted", StringComparison.OrdinalIgnoreCase) ||
+                    protocol.Contains("drm", StringComparison.OrdinalIgnoreCase) ||
+                    protocol.Contains("sample-aes", StringComparison.OrdinalIgnoreCase) ||
+                    mimeType.Contains("encrypted", StringComparison.OrdinalIgnoreCase) ||
+                    mimeType.Contains("drm", StringComparison.OrdinalIgnoreCase) ||
+                    mimeType.Contains("sample-aes", StringComparison.OrdinalIgnoreCase) ||
+                    transUrl.Contains("encrypted", StringComparison.OrdinalIgnoreCase) ||
+                    transUrl.Contains("drm", StringComparison.OrdinalIgnoreCase) ||
+                    transUrl.Contains("sample-aes", StringComparison.OrdinalIgnoreCase);
+
+                if (isEncrypted)
+                    continue;
+
+                if (string.Equals(protocol, "progressive", StringComparison.OrdinalIgnoreCase))
+                {
+                    progressiveUrls.Add(transUrl);
+                }
+                else if (protocol.Contains("hls", StringComparison.OrdinalIgnoreCase))
+                {
+                    unencryptedHlsUrls.Add(transUrl);
+                }
+            }
+        }
+        finally
+        {
+            retryResponse?.Dispose();
         }
 
-        var targetUrl = progressiveUrl ?? unencryptedHlsUrl ?? fallbackUrl;
-        if (string.IsNullOrWhiteSpace(targetUrl))
-            return null;
+        if (progressiveUrls.Count == 0 && unencryptedHlsUrls.Count == 0)
+        {
+            return new StreamResolveResult(null, HttpStatusCode.NotFound);
+        }
 
         var authClient = _httpClientFactory.CreateClient("SoundCloudAuth");
-        var resolveUrl = $"{targetUrl}?client_id={clientId}";
-        var resolveResponse = await authClient.GetAsync(resolveUrl, cancellationToken);
+        HttpStatusCode? lastTransientStatus = null;
 
-        if (!resolveResponse.IsSuccessStatusCode)
-            return null;
+        foreach (var candidateUrl in progressiveUrls.Concat(unencryptedHlsUrls))
+        {
+            var separator = candidateUrl.Contains('?', StringComparison.Ordinal) ? "&" : "?";
+            var resolveUrl = $"{candidateUrl}{separator}client_id={clientId}";
 
-        await using var resolveStream = await resolveResponse.Content.ReadAsStreamAsync(cancellationToken);
-        using var resolveDoc = await JsonDocument.ParseAsync(resolveStream, cancellationToken: cancellationToken);
+            using var resolveResponse = await authClient.GetAsync(resolveUrl, cancellationToken);
+            if (!resolveResponse.IsSuccessStatusCode)
+            {
+                if (IsTransientError(resolveResponse.StatusCode))
+                {
+                    lastTransientStatus = resolveResponse.StatusCode;
+                }
+                continue;
+            }
 
-        return resolveDoc.RootElement.TryGetProperty("url", out var finalUrlProp)
-            ? finalUrlProp.GetString()
-            : null;
+            await using var resolveStream = await resolveResponse.Content.ReadAsStreamAsync(cancellationToken);
+            using var resolveDoc = await JsonDocument.ParseAsync(resolveStream, cancellationToken: cancellationToken);
+
+            var finalUrl = resolveDoc.RootElement.TryGetProperty("url", out var finalUrlProp)
+                ? finalUrlProp.GetString()
+                : null;
+
+            if (!string.IsNullOrWhiteSpace(finalUrl))
+            {
+                return new StreamResolveResult(finalUrl, null);
+            }
+        }
+
+        return new StreamResolveResult(null, lastTransientStatus ?? HttpStatusCode.NotFound);
+    }
+
+    private static bool IsTransientError(HttpStatusCode statusCode)
+    {
+        return statusCode is HttpStatusCode.TooManyRequests
+            or HttpStatusCode.ServiceUnavailable
+            or >= HttpStatusCode.InternalServerError;
     }
 
     private static SoundCloudTrackDto? ParseTrack(JsonElement track)
@@ -347,13 +449,17 @@ public class SoundCloudService
             artwork = artwork.Replace("-large.", "-t500x500.");
         }
 
+        var durationMs = string.Equals(policy, "SNIP", StringComparison.OrdinalIgnoreCase)
+            ? GetLong(track, "full_duration") ?? GetLong(track, "duration")
+            : GetLong(track, "duration") ?? GetLong(track, "full_duration");
+
         return new SoundCloudTrackDto
         {
             ExternalId = id,
             Title = title,
             Artist = artist,
             ArtworkUrl = artwork,
-            DurationMs = GetLong(track, "duration"),
+            DurationMs = durationMs,
             Genre = GetNullableString(track, "genre"),
             SoundCloudUrl = GetNullableString(track, "permalink_url"),
             StreamUrl = $"/api/soundcloud/tracks/{id}/stream"

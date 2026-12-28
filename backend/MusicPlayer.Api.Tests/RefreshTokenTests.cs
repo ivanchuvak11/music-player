@@ -67,7 +67,11 @@ public class RefreshTokenTests
         Assert.False(string.IsNullOrWhiteSpace(response.RefreshToken));
         Assert.Equal(7200, response.ExpiresIn);
 
-        var savedToken = await db.RefreshTokens.SingleOrDefaultAsync(r => r.Token == response.RefreshToken);
+        var rawTokenExists = await db.RefreshTokens.AnyAsync(r => r.Token == response.RefreshToken);
+        Assert.False(rawTokenExists);
+
+        var expectedHash = JwtService.HashRefreshToken(response.RefreshToken);
+        var savedToken = await db.RefreshTokens.SingleOrDefaultAsync(r => r.Token == expectedHash);
         Assert.NotNull(savedToken);
         Assert.True(savedToken.IsActive);
         Assert.Equal(user.Id, savedToken.UserId);
@@ -87,10 +91,11 @@ public class RefreshTokenTests
         await db.SaveChangesAsync();
 
         var initialRefreshToken = _jwtService.GenerateRefreshToken();
+        var initialTokenHash = JwtService.HashRefreshToken(initialRefreshToken);
         db.RefreshTokens.Add(new RefreshToken
         {
             UserId = user.Id,
-            Token = initialRefreshToken,
+            Token = initialTokenHash,
             ExpiresAt = DateTime.UtcNow.AddDays(30)
         });
         await db.SaveChangesAsync();
@@ -109,9 +114,13 @@ public class RefreshTokenTests
         Assert.NotEqual(initialRefreshToken, response.RefreshToken);
 
         // Previous token must be revoked
-        var oldToken = await db.RefreshTokens.SingleAsync(r => r.Token == initialRefreshToken);
+        var oldToken = await db.RefreshTokens.SingleAsync(r => r.Token == initialTokenHash);
         Assert.NotNull(oldToken.RevokedAt);
         Assert.False(oldToken.IsActive);
+
+        // New token must be stored hashed, not in plaintext
+        Assert.False(await db.RefreshTokens.AnyAsync(r => r.Token == response.RefreshToken));
+        Assert.True(await db.RefreshTokens.AnyAsync(r => r.Token == JwtService.HashRefreshToken(response.RefreshToken)));
 
         // Replay attack: trying to use the old token again must be rejected with 401
         var replayResult = await controller.Refresh(new RefreshTokenRequest
@@ -135,10 +144,11 @@ public class RefreshTokenTests
         await db.SaveChangesAsync();
 
         var tokenString = _jwtService.GenerateRefreshToken();
+        var tokenHash = JwtService.HashRefreshToken(tokenString);
         db.RefreshTokens.Add(new RefreshToken
         {
             UserId = user.Id,
-            Token = tokenString,
+            Token = tokenHash,
             ExpiresAt = DateTime.UtcNow.AddDays(30)
         });
         await db.SaveChangesAsync();
@@ -151,7 +161,7 @@ public class RefreshTokenTests
 
         Assert.IsType<OkObjectResult>(revokeResult);
 
-        var tokenInDb = await db.RefreshTokens.SingleAsync(r => r.Token == tokenString);
+        var tokenInDb = await db.RefreshTokens.SingleAsync(r => r.Token == tokenHash);
         Assert.NotNull(tokenInDb.RevokedAt);
         Assert.False(tokenInDb.IsActive);
     }

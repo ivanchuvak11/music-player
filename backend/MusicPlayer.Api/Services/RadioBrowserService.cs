@@ -50,10 +50,10 @@ public class RadioBrowserService
         limit = Math.Clamp(limit, 1, 50);
 
         var cacheKey =
-            "radio:search:" +
-            $"q={NormalizeCachePart(query)}:" +
-            $"country={NormalizeCachePart(countryCode)}:" +
-            $"genre={NormalizeCachePart(genre)}:" +
+            "radio:search:v2:" +
+            $"q={EncodeCachePart(query)}|" +
+            $"country={EncodeCachePart(countryCode)}|" +
+            $"genre={EncodeCachePart(genre)}|" +
             $"limit={limit}";
 
         return await _cache.GetOrCreateAsync(
@@ -212,10 +212,10 @@ public class RadioBrowserService
         return stations ?? new List<RadioStationDto>();
     }
 
-    private static string NormalizeCachePart(string? value)
+    private static string EncodeCachePart(string? value)
     {
         return string.IsNullOrWhiteSpace(value)
-            ? "_"
-            : value.Trim().ToLowerInvariant();
+            ? "0:"
+            : $"1:{Uri.EscapeDataString(value.Trim().ToLowerInvariant())}";
     }
 }

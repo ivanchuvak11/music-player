@@ -17,7 +17,8 @@
 #
 
 APP_NAME="Gradle"
-APP_BASE_NAME=`basename "$0"`
+APP_BASE_NAME=$(basename "$0")
+APP_HOME=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 warn () {
     echo "$*"
@@ -41,5 +42,5 @@ else
     JAVACMD="java"
 fi
 
-CLASSPATH=$APP_HOME/gradle/wrapper/gradle-wrapper.jar
+CLASSPATH="$APP_HOME/gradle/wrapper/gradle-wrapper.jar"
 exec "$JAVACMD" "-Dorg.gradle.appname=$APP_BASE_NAME" -classpath "$CLASSPATH" org.gradle.wrapper.GradleWrapperMain "$@"

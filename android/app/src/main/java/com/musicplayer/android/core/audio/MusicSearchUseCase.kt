@@ -47,7 +47,7 @@ class MusicSearchUseCase(
         limit: Int = 20,
         backendBaseUrl: String
     ): MultiSourceSearchResult {
-        if (query.isBlank()) {
+        if (!hasSearchableQueryContent(query)) {
             return MultiSourceSearchResult()
         }
 

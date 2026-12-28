@@ -128,7 +128,7 @@ class OverlayWindowHost(
             scope.launch {
                 val loaded = withContext(Dispatchers.IO) {
                     try {
-                        SessionManager(context.applicationContext).getLastPlaybackSession()
+                        SessionManager.getInstance(context.applicationContext).getLastPlaybackSession()
                     } catch (t: Throwable) {
                         Log.e(TAG, "Failed to load saved playback session", t)
                         null
@@ -140,7 +140,14 @@ class OverlayWindowHost(
 
             // Слухаємо живий стан плеєра
             scope.launch {
-                ctrl.playbackState.collectLatest {
+                ctrl.playbackState.collectLatest { st ->
+                    if (st.currentTrack == null) {
+                        savedSession = withContext(Dispatchers.IO) {
+                            runCatching {
+                                SessionManager.getInstance(context.applicationContext).getLastPlaybackSession()
+                            }.getOrNull()
+                        }
+                    }
                     renderCurrentState(ctrl)
                 }
             }

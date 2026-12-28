@@ -43,7 +43,9 @@ data class ExternalPlaylistSummary(
 
 data class ExternalPlaylistDetails(
     val summary: ExternalPlaylistSummary,
-    val tracks: List<AudioTrack>
+    val tracks: List<AudioTrack>,
+    val isIncomplete: Boolean = false,
+    val incompleteReason: String? = null
 )
 
 data class ParsedPlaylistRef(
@@ -63,8 +65,33 @@ object ExternalPlaylistService {
     private const val MAX_SEARCH_CACHE = 40
     private const val MAX_DETAIL_CACHE = 30
     private const val MAX_STREAM_CACHE = 80
+    private const val MAX_PLAYLIST_PAGES = 10
     const val DEFAULT_SEARCH_LIMIT = 36
     const val DEFAULT_MAX_PLAYLIST_TRACKS = 300
+
+    internal fun buildPlaylistDetailsResult(
+        summary: ExternalPlaylistSummary,
+        tracks: List<AudioTrack>,
+        pageFetchFailed: Boolean,
+        truncatedAtLimit: Boolean,
+        maxTracks: Int = DEFAULT_MAX_PLAYLIST_TRACKS
+    ): ExternalPlaylistDetails {
+        val isIncomplete = pageFetchFailed || truncatedAtLimit
+        val reason = when {
+            pageFetchFailed -> "Плейлист завантажено не повністю (${tracks.size} треків) через помилку сторінки. Повторіть спробу пізніше."
+            truncatedAtLimit -> "Завантажено перші ${tracks.size} треків (ліміт імпорту: $maxTracks)."
+            else -> null
+        }
+        return ExternalPlaylistDetails(
+            summary = summary,
+            tracks = tracks,
+            isIncomplete = isIncomplete,
+            incompleteReason = reason
+        )
+    }
+
+    internal fun shouldCachePlaylistDetails(trackCount: Int, pageFetchFailed: Boolean): Boolean =
+        trackCount > 0 && !pageFetchFailed
 
     private const val SC_URI_PREFIX = "soundcloud://url/"
 
@@ -92,6 +119,73 @@ object ExternalPlaylistService {
     private val scStreamCache = object : LinkedHashMap<String, TimedEntry<String>>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TimedEntry<String>>?): Boolean {
             return size > MAX_STREAM_CACHE
+        }
+    }
+
+    private val scStreamResolveLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    internal fun extractUrlExpiresEpochSec(url: String): Long? {
+        return try {
+            val query = URI(url.trim()).rawQuery ?: return null
+            for (part in query.split('&')) {
+                val eq = part.indexOf('=')
+                if (eq <= 0) continue
+                val key = part.substring(0, eq).lowercase()
+                if (key == "expires" || key == "exp" || key == "expire") {
+                    return part.substring(eq + 1).toLongOrNull()
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun isCachedStreamUrlFresh(
+        url: String,
+        cachedAtMs: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (nowMs - cachedAtMs >= STREAM_CACHE_TTL_MS) return false
+        val expiresSec = extractUrlExpiresEpochSec(url)
+        if (expiresSec != null && nowMs >= (expiresSec * 1000L) - 30_000L) {
+            return false
+        }
+        return true
+    }
+
+    internal fun resolveWithSingleFlight(
+        pageUrl: String,
+        nowMsProvider: () -> Long = { System.currentTimeMillis() },
+        resolver: () -> String?
+    ): String? {
+        synchronized(cacheLock) {
+            val cached = scStreamCache[pageUrl]
+            if (cached != null) {
+                if (isCachedStreamUrlFresh(cached.value, cached.timestampMs, nowMsProvider())) {
+                    return cached.value
+                }
+                scStreamCache.remove(pageUrl)
+            }
+        }
+        val lock = scStreamResolveLocks.computeIfAbsent(pageUrl) { Any() }
+        synchronized(lock) {
+            synchronized(cacheLock) {
+                val cached = scStreamCache[pageUrl]
+                if (cached != null) {
+                    if (isCachedStreamUrlFresh(cached.value, cached.timestampMs, nowMsProvider())) {
+                        return cached.value
+                    }
+                    scStreamCache.remove(pageUrl)
+                }
+            }
+            val resolved = resolver()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            if (resolved != null) {
+                synchronized(cacheLock) {
+                    scStreamCache[pageUrl] = TimedEntry(resolved, nowMsProvider())
+                }
+            }
+            return resolved
         }
     }
 
@@ -359,7 +453,8 @@ object ExternalPlaylistService {
                 var hasNext = info.hasNextPage()
                 var nextPage = info.nextPage
                 var pagesFetched = 0
-                while (collected.size < maxTracks && hasNext && nextPage != null && pagesFetched < 10) {
+                var pageFetchFailed = false
+                while (collected.size < maxTracks && hasNext && nextPage != null && pagesFetched < MAX_PLAYLIST_PAGES) {
                     pagesFetched++
                     try {
                         val pageResult = PlaylistInfo.getMoreItems(streamingService, canonicalUrl, nextPage)
@@ -369,6 +464,7 @@ object ExternalPlaylistService {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        pageFetchFailed = true
                         Log.w(TAG, "Next page ($pagesFetched) fetch skipped for $canonicalUrl: ${e.message}")
                         break
                     }
@@ -390,8 +486,16 @@ object ExternalPlaylistService {
                     trackCount = if (info.streamCount > 0L) info.streamCount.toInt() else collected.size
                 )
 
-                val details = ExternalPlaylistDetails(summary = summary, tracks = collected)
-                if (collected.isNotEmpty()) {
+                val truncatedAtLimit = !pageFetchFailed && hasNext &&
+                    (collected.size >= maxTracks || pagesFetched >= MAX_PLAYLIST_PAGES)
+                val details = buildPlaylistDetailsResult(
+                    summary = summary,
+                    tracks = collected,
+                    pageFetchFailed = pageFetchFailed,
+                    truncatedAtLimit = truncatedAtLimit,
+                    maxTracks = maxTracks
+                )
+                if (shouldCachePlaylistDetails(collected.size, pageFetchFailed)) {
                     synchronized(cacheLock) {
                         detailCache[cacheKey] = TimedEntry(details)
                     }
@@ -416,43 +520,32 @@ object ExternalPlaylistService {
     }
 
     /**
-     * Resolves a direct progressive audio stream URL for a SoundCloud track via NewPipe.
+     * Resolves a direct progressive audio stream URL for a SoundCloud track via NewPipe,
+     * with per-URL single-flight coalescing and expiry validation.
      */
     fun resolveSoundCloudAudioStreamUrlSync(trackUriOrUrl: String): String? {
         val pageUrl = decodeSoundCloudStreamUri(trackUriOrUrl)
             ?: normalizeHttpUrl(trackUriOrUrl)?.takeIf { it.contains("soundcloud.com", ignoreCase = true) }
             ?: return null
 
-        val now = System.currentTimeMillis()
-        synchronized(cacheLock) {
-            val cached = scStreamCache[pageUrl]
-            if (cached != null && now - cached.timestampMs < STREAM_CACHE_TTL_MS) {
-                return cached.value
+        return resolveWithSingleFlight(pageUrl) {
+            try {
+                YouTubeExtractorService.init()
+                val streamInfo = StreamInfo.getInfo(ServiceList.SoundCloud, pageUrl)
+                val audioStreams = streamInfo.audioStreams.orEmpty().filter { it.content.isNotBlank() }
+                // Only return progressive HTTP streams here because DefaultMediaSourceFactory selects
+                // ProgressiveMediaSource before ResolvingDataSource runs; HLS (.m3u8) falls back cleanly.
+                val best = audioStreams
+                    .filter {
+                        it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
+                            !HlsManifestValidator.isHlsUrl(it.content)
+                    }
+                    .maxByOrNull { it.averageBitrate }
+                best?.content?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            } catch (e: Exception) {
+                Log.w(TAG, "SoundCloud direct stream resolve failed for $pageUrl: ${e.message}")
+                null
             }
-        }
-
-        return try {
-            YouTubeExtractorService.init()
-            val streamInfo = StreamInfo.getInfo(ServiceList.SoundCloud, pageUrl)
-            val audioStreams = streamInfo.audioStreams.orEmpty().filter { it.content.isNotBlank() }
-            // Only return progressive HTTP streams here because DefaultMediaSourceFactory selects
-            // ProgressiveMediaSource before ResolvingDataSource runs; HLS (.m3u8) falls back cleanly.
-            val best = audioStreams
-                .filter {
-                    it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
-                        !it.content.contains(".m3u8", ignoreCase = true)
-                }
-                .maxByOrNull { it.averageBitrate }
-            val url = best?.content?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
-            if (url != null) {
-                synchronized(cacheLock) {
-                    scStreamCache[pageUrl] = TimedEntry(url)
-                }
-            }
-            url
-        } catch (e: Exception) {
-            Log.w(TAG, "SoundCloud direct stream resolve failed for $pageUrl: ${e.message}")
-            null
         }
     }
 

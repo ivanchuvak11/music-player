@@ -99,6 +99,7 @@ public class YouTubeService
 
         trackId = trackId.Trim();
 
+        var cacheKey = $"youtube:stream:{trackId.ToLowerInvariant()}";
         var streamUrl = await GetStreamUrlAsync(trackId, cancellationToken);
 
         if (string.IsNullOrWhiteSpace(streamUrl))
@@ -112,6 +113,41 @@ public class YouTubeService
             };
         }
 
+        var response = await SendStreamRequestAsync(streamUrl, rangeHeader, cancellationToken);
+
+        if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Gone)
+        {
+            response.Dispose();
+
+            var refreshedUrl = await FetchStreamUrlAsync(trackId, cancellationToken);
+            if (string.IsNullOrWhiteSpace(refreshedUrl))
+            {
+                return new HttpResponseMessage(HttpStatusCode.BadGateway)
+                {
+                    Content = JsonContent.Create(new
+                    {
+                        message = "YouTube stream URL expired and could not be refreshed."
+                    })
+                };
+            }
+
+            await _cache.SetAsync(
+                cacheKey,
+                refreshedUrl,
+                TimeSpan.FromHours(4),
+                cancellationToken);
+
+            return await SendStreamRequestAsync(refreshedUrl, rangeHeader, cancellationToken);
+        }
+
+        return response;
+    }
+
+    private async Task<HttpResponseMessage> SendStreamRequestAsync(
+        string streamUrl,
+        string? rangeHeader,
+        CancellationToken cancellationToken)
+    {
         using var request = new HttpRequestMessage(HttpMethod.Get, streamUrl);
         request.ApplyRangeHeader(rangeHeader);
 
@@ -148,6 +184,10 @@ public class YouTubeService
             var video = await _youtube.Videos.GetAsync(trackId, cancellationToken);
             return MapFromVideo(video);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to fetch YouTube video {TrackId}.", trackId);
@@ -169,6 +209,10 @@ public class YouTubeService
                 .GetWithHighestBitrate();
 
             return audioStream?.Url;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

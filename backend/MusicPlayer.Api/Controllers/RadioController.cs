@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using MusicPlayer.Api.Data;
 using MusicPlayer.Api.DTOs.Radio;
@@ -37,6 +38,7 @@ public class RadioController : ControllerBase
     // GET /api/radio/search?q=rock&countryCode=UA&genre=jazz
     [HttpGet("search")]
     [AllowAnonymous]
+    [EnableRateLimiting("search")]
     public async Task<IActionResult> Search(
         [FromQuery] string? q,
         [FromQuery] string? countryCode,
@@ -67,6 +69,7 @@ public class RadioController : ControllerBase
     // GET /api/radio/popular?limit=20
     [HttpGet("popular")]
     [AllowAnonymous]
+    [EnableRateLimiting("search")]
     public async Task<IActionResult> GetPopular(
         [FromQuery] int limit = 20,
         CancellationToken cancellationToken = default)
@@ -81,6 +84,7 @@ public class RadioController : ControllerBase
     // GET /api/radio/by-country/UA?limit=20
     [HttpGet("by-country/{countryCode}")]
     [AllowAnonymous]
+    [EnableRateLimiting("search")]
     public async Task<IActionResult> GetByCountry(
         string countryCode,
         [FromQuery] int limit = 20,
@@ -105,6 +109,7 @@ public class RadioController : ControllerBase
     // GET /api/radio/by-genre/jazz?limit=20
     [HttpGet("by-genre/{genre}")]
     [AllowAnonymous]
+    [EnableRateLimiting("search")]
     public async Task<IActionResult> GetByGenre(
         string genre,
         [FromQuery] int limit = 20,
@@ -128,17 +133,32 @@ public class RadioController : ControllerBase
 
     // GET /api/radio/favorites
     [HttpGet("favorites")]
-    public async Task<IActionResult> GetFavorites()
+    public async Task<IActionResult> GetFavorites(
+        [FromQuery] int? limit = null,
+        [FromQuery] int? offset = null)
     {
         var userId = GetCurrentUserId();
 
         if (userId is null)
             return Unauthorized();
 
-        var stations = await _db.FavoriteRadioStations
+        var effectiveOffset = Math.Max(0, offset ?? 0);
+        var effectiveLimit = Math.Clamp(limit ?? 500, 1, 500);
+
+        var baseQuery = _db.FavoriteRadioStations
             .AsNoTracking()
-            .Where(r => r.UserId == userId)
+            .Where(r => r.UserId == userId);
+
+        var totalCount = await baseQuery.CountAsync();
+        if (Response is not null)
+        {
+            Response.Headers["X-Total-Count"] = totalCount.ToString();
+        }
+
+        var stations = await baseQuery
             .OrderByDescending(r => r.CreatedAt)
+            .Skip(effectiveOffset)
+            .Take(effectiveLimit)
             .Select(r => new
             {
                 r.Id,
@@ -200,15 +220,24 @@ public class RadioController : ControllerBase
             });
         }
 
+        var validatedStreamUrl = SanitizeHttpUrl(radioStation.StreamUrl, 2048);
+        if (validatedStreamUrl is null)
+        {
+            return BadRequest(new
+            {
+                message = "Radio station stream URL must be a valid HTTP or HTTPS URL."
+            });
+        }
+
         var station = new FavoriteRadioStation
         {
             UserId = userId.Value,
-            StationId = radioStation.StationUuid,
-            Name = radioStation.Name,
-            StreamUrl = radioStation.StreamUrl,
-            LogoUrl = radioStation.LogoUrl,
-            Country = radioStation.Country,
-            Genre = radioStation.Tags
+            StationId = TruncateRequired(radioStation.StationUuid, 128),
+            Name = TruncateRequired(radioStation.Name, 500),
+            StreamUrl = validatedStreamUrl,
+            LogoUrl = SanitizeHttpUrl(radioStation.LogoUrl, 2048),
+            Country = TruncateOptional(radioStation.Country, 128),
+            Genre = TruncateOptional(radioStation.Tags, 500)
         };
 
         _db.FavoriteRadioStations.Add(station);
@@ -264,6 +293,36 @@ public class RadioController : ControllerBase
         await _db.SaveChangesAsync();
 
         return NoContent();
+    }
+
+    private static string? SanitizeHttpUrl(string? raw, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var trimmed = raw.Trim();
+        if (trimmed.Length > maxLength)
+            return null;
+
+        return Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) &&
+               (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+            ? trimmed
+            : null;
+    }
+
+    private static string TruncateRequired(string? value, int maxLength)
+    {
+        var trimmed = value?.Trim() ?? string.Empty;
+        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
+    }
+
+    private static string? TruncateOptional(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+
+        var trimmed = value.Trim();
+        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
     }
 
     private static IEnumerable<object> ToRadioStationResponse(

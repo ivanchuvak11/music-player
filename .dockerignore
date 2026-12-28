@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+.github
+android/
+*.apk
+*.db
+*.db-shm
+*.db-wal
+**/bin/
+**/obj/
+**/appsettings.Development.json
+**/cookies.txt
+README.md
+TEAM_TASKS_GUIDE.md

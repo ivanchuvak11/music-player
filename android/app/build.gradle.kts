@@ -23,15 +23,18 @@ android {
         resourceConfigurations += listOf("uk", "en")
     }
 
+    val releaseStoreFilePath = System.getenv("RELEASE_STORE_FILE") ?: (project.findProperty("RELEASE_STORE_FILE") as? String)
+    val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() && file(releaseStoreFilePath).exists()
+    val allowDebugReleaseSigning = project.hasProperty("allowDebugReleaseSigning")
+
     signingConfigs {
         create("release") {
-            val storeFilePath = System.getenv("RELEASE_STORE_FILE") ?: (project.findProperty("RELEASE_STORE_FILE") as? String)
-            if (!storeFilePath.isNullOrBlank() && file(storeFilePath).exists()) {
-                storeFile = file(storeFilePath)
+            if (hasReleaseSigning) {
+                storeFile = file(releaseStoreFilePath!!)
                 storePassword = System.getenv("RELEASE_STORE_PASSWORD") ?: (project.findProperty("RELEASE_STORE_PASSWORD") as? String ?: "")
                 keyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: (project.findProperty("RELEASE_KEY_ALIAS") as? String ?: "")
                 keyPassword = System.getenv("RELEASE_KEY_PASSWORD") ?: (project.findProperty("RELEASE_KEY_PASSWORD") as? String ?: "")
-            } else {
+            } else if (allowDebugReleaseSigning) {
                 val debugKeystore = getByName("debug")
                 storeFile = debugKeystore.storeFile
                 storePassword = debugKeystore.storePassword
@@ -45,7 +48,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("release")
+            if (hasReleaseSigning || allowDebugReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -54,6 +59,11 @@ android {
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.all { test ->
+            if (project.findProperty("offlineTests")?.toString()?.toBoolean() == true) {
+                test.exclude("**/YouTubeExtractorServiceTest.class")
+            }
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -127,7 +137,20 @@ dependencies {
 
     // Unit Testing
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.xerial:sqlite-jdbc:3.49.1.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 
     // NewPipeExtractor for direct client-side YouTube stream resolution
     implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.5")
+}
+
+gradle.taskGraph.whenReady {
+    val wantsReleasePackage = allTasks.any { task ->
+        task.project == project && task.name in setOf("assembleRelease", "bundleRelease", "packageRelease")
+    }
+    val storePath = System.getenv("RELEASE_STORE_FILE") ?: (project.findProperty("RELEASE_STORE_FILE") as? String)
+    val configured = !storePath.isNullOrBlank() && file(storePath).exists()
+    if (wantsReleasePackage && !configured && !project.hasProperty("allowDebugReleaseSigning")) {
+        throw GradleException("Release keystore is not configured. Set RELEASE_STORE_FILE, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD.")
+    }
 }

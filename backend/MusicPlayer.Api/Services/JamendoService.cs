@@ -38,17 +38,7 @@ public class JamendoService
         return await _cache.GetOrCreateAsync(
             cacheKey,
             TimeSpan.FromMinutes(10),
-            async () =>
-            {
-                try
-                {
-                    return await FetchSearchAsync(query, limit, cancellationToken);
-                }
-                catch (Exception)
-                {
-                    return new List<JamendoTrackDto>();
-                }
-            },
+            () => FetchSearchAsync(query, limit, cancellationToken),
             cancellationToken);
     }
 
@@ -135,7 +125,7 @@ public class JamendoService
 
         EnsureSuccessfulResponse(document.RootElement);
 
-        return ParseTracks(document.RootElement);
+        return ParseTracks(document.RootElement, maxItems: limit);
     }
 
     private async Task<JamendoTrackDto?> FetchTrackAsync(
@@ -170,8 +160,6 @@ public class JamendoService
 
         if (string.IsNullOrWhiteSpace(clientId))
         {
-            throw new ExternalServiceConfigurationException(
-                "Jamendo ClientId is not configured.");
             // Default public developer client ID for Jamendo Open API
             return "b6747d04";
         }
@@ -179,7 +167,7 @@ public class JamendoService
         return clientId;
     }
 
-    private static List<JamendoTrackDto> ParseTracks(JsonElement root)
+    private static List<JamendoTrackDto> ParseTracks(JsonElement root, int? maxItems = null)
     {
         var result = new List<JamendoTrackDto>();
 
@@ -189,7 +177,11 @@ public class JamendoService
             return result;
         }
 
-        foreach (var track in results.EnumerateArray())
+        var items = maxItems.HasValue
+            ? results.EnumerateArray().Take(maxItems.Value)
+            : results.EnumerateArray();
+
+        foreach (var track in items)
         {
             var id = GetString(track, "id");
             var audioUrl = GetNullableString(track, "audio");

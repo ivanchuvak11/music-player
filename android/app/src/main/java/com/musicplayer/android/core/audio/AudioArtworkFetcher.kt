@@ -41,7 +41,7 @@ class AudioArtworkFetcher(
         val uriKey = data.toString()
 
         // 1. Fast-path: Already confirmed to have no artwork -> return cached transparent bitmap
-        if (missingArtworkCache.contains(uriKey)) {
+        if (isCachedAsMissing(uriKey)) {
             return@withContext DrawableResult(
                 drawable = BitmapDrawable(context.resources, transparentBitmap),
                 isSampled = false,
@@ -51,6 +51,7 @@ class AudioArtworkFetcher(
 
         var bitmap: Bitmap? = null
         var wasSampled = false
+        var hadTransientReadError = false
         val reqWidth = (options.size.width as? Dimension.Pixels)?.px ?: 256
         val reqHeight = (options.size.height as? Dimension.Pixels)?.px ?: 256
         val reqSize = maxOf(reqWidth, reqHeight).coerceIn(144, 960)
@@ -68,16 +69,24 @@ class AudioArtworkFetcher(
             }
         }
 
-        // 2b. Legacy albumart content uri attempt
+        // 2b. Legacy albumart content uri attempt (bounded read)
         if (bitmap == null && uriKey.contains("albumart")) {
             try {
-                val rawBytes = context.contentResolver.openInputStream(data)?.use { it.readBytes() }
+                val rawBytes = context.contentResolver.openInputStream(data)?.use { stream ->
+                    com.musicplayer.android.core.network.BoundedHttpReader.readBytesLimited(
+                        stream,
+                        MAX_ARTWORK_INPUT_BYTES
+                    )
+                }
                 if (rawBytes != null) {
                     val (decoded, sampled) = decodeSampledBitmap(rawBytes, reqSize)
                     bitmap = decoded
                     wasSampled = sampled
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e !is java.io.FileNotFoundException) {
+                    hadTransientReadError = true
+                }
                 bitmap = null
             }
         }
@@ -99,6 +108,7 @@ class AudioArtworkFetcher(
                         wasSampled = sampled
                     }
                 } catch (_: Exception) {
+                    hadTransientReadError = true
                     bitmap = null
                 } finally {
                     try {
@@ -117,11 +127,8 @@ class AudioArtworkFetcher(
                 dataSource = DataSource.DISK
             )
         } else {
-            // Mark missing to avoid repeated storage reads during fast flings
-            if (missingArtworkCache.size >= MAX_MISSING_CACHE_SIZE) {
-                missingArtworkCache.clear()
-            }
-            missingArtworkCache.add(uriKey)
+            // Only cache confirmed-absent artwork; transient read/IO errors must stay retryable
+            recordMissingIfConfirmed(uriKey, hadTransientReadError)
             DrawableResult(
                 drawable = BitmapDrawable(context.resources, transparentBitmap),
                 isSampled = false,
@@ -136,14 +143,7 @@ class AudioArtworkFetcher(
         }
         BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOptions)
 
-        var inSample = 1
-        if (boundsOptions.outHeight > reqSize || boundsOptions.outWidth > reqSize) {
-            val halfH = boundsOptions.outHeight / 2
-            val halfW = boundsOptions.outWidth / 2
-            while ((halfH / inSample) >= reqSize && (halfW / inSample) >= reqSize) {
-                inSample *= 2
-            }
-        }
+        val inSample = computeInSampleSize(boundsOptions.outWidth, boundsOptions.outHeight, reqSize)
 
         val decodeOptions = BitmapFactory.Options().apply {
             inSampleSize = inSample
@@ -187,10 +187,48 @@ class AudioArtworkFetcher(
     companion object {
         private val retrieverSemaphore = Semaphore(2)
         private const val MAX_MISSING_CACHE_SIZE = 500
-        private val missingArtworkCache = ConcurrentHashMap.newKeySet<String>()
+        private const val MAX_ARTWORK_INPUT_BYTES = 8L * 1024L * 1024L
+        private const val CONFIRMED_MISSING_TTL_MS = 10L * 60L * 1000L
+        private val missingArtworkCache = ConcurrentHashMap<String, Long>()
 
         private val transparentBitmap: Bitmap by lazy {
             Bitmap.createBitmap(1, 1, Bitmap.Config.ALPHA_8)
+        }
+
+        internal fun isCachedAsMissing(uriKey: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+            val expiresAt = missingArtworkCache[uriKey] ?: return false
+            if (expiresAt > nowMs) return true
+            missingArtworkCache.remove(uriKey, expiresAt)
+            return false
+        }
+
+        internal fun recordMissingIfConfirmed(
+            uriKey: String,
+            hadTransientError: Boolean,
+            nowMs: Long = System.currentTimeMillis()
+        ) {
+            if (hadTransientError) return
+            if (missingArtworkCache.size >= MAX_MISSING_CACHE_SIZE) {
+                missingArtworkCache.entries.removeIf { it.value <= nowMs }
+                if (missingArtworkCache.size >= MAX_MISSING_CACHE_SIZE) {
+                    missingArtworkCache.clear()
+                }
+            }
+            missingArtworkCache[uriKey] = nowMs + CONFIRMED_MISSING_TTL_MS
+        }
+
+        internal fun computeInSampleSize(outWidth: Int, outHeight: Int, reqSize: Int): Int {
+            if (outWidth <= 0 || outHeight <= 0 || reqSize <= 0) return 1
+            var inSample = 1
+            val maxTargetDim = reqSize * 2
+            while (
+                ((outHeight / 2) / inSample >= reqSize && (outWidth / 2) / inSample >= reqSize) ||
+                (outWidth / inSample > maxTargetDim) ||
+                (outHeight / inSample > maxTargetDim)
+            ) {
+                inSample *= 2
+            }
+            return inSample
         }
 
         fun clearCache() {
