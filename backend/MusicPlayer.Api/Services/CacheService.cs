@@ -51,6 +51,11 @@ public class CacheService
 
         var freshValue = await factory();
 
+        if (freshValue is null || freshValue is System.Collections.ICollection { Count: 0 })
+        {
+            return freshValue;
+        }
+
         try
         {
             var serializedValue = JsonSerializer.Serialize(
