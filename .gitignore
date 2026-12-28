@@ -21,6 +21,9 @@ local.properties
 .env
 .env.*
 !.env.example
+keystore.properties
+*.jks
+*.keystore
 appsettings.Development.json
 cookies.txt
 *.db

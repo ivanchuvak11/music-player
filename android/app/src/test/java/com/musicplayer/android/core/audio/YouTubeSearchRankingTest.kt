@@ -5,6 +5,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.musicplayer.android.core.search.mergeYouTubeSearchResults
+import com.musicplayer.android.core.search.shouldSupplementYouTubeSearch
 
 class YouTubeSearchRankingTest {
     @Test

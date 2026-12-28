@@ -167,6 +167,47 @@ public class RefreshTokenTests
     }
 
     [Fact]
+    public async Task Refresh_and_Revoke_reject_raw_stored_hash_pass_the_hash()
+    {
+        using var db = CreateDbContext(Guid.NewGuid().ToString());
+        var user = new User
+        {
+            Username = "testuser",
+            Email = "pth@example.com",
+            PasswordHash = "hash"
+        };
+        db.Users.Add(user);
+        await db.SaveChangesAsync();
+
+        var rawToken = _jwtService.GenerateRefreshToken();
+        var tokenHash = JwtService.HashRefreshToken(rawToken);
+        db.RefreshTokens.Add(new RefreshToken
+        {
+            UserId = user.Id,
+            Token = tokenHash,
+            ExpiresAt = DateTime.UtcNow.AddDays(30)
+        });
+        await db.SaveChangesAsync();
+
+        var controller = new AuthController(db, _jwtService);
+
+        var refreshResult = await controller.Refresh(new RefreshTokenRequest
+        {
+            RefreshToken = tokenHash
+        });
+        Assert.IsType<UnauthorizedObjectResult>(refreshResult.Result);
+
+        await controller.Revoke(new RefreshTokenRequest
+        {
+            RefreshToken = tokenHash
+        });
+
+        var storedToken = await db.RefreshTokens.SingleAsync(r => r.Token == tokenHash);
+        Assert.Null(storedToken.RevokedAt);
+        Assert.True(storedToken.IsActive);
+    }
+
+    [Fact]
     public void GenerateRefreshToken_produces_unique_high_entropy_tokens()
     {
         var token1 = _jwtService.GenerateRefreshToken();

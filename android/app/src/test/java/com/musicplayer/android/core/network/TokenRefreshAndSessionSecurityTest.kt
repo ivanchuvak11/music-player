@@ -223,6 +223,30 @@ class TokenRefreshAndSessionSecurityTest {
     }
 
     @Test
+    fun stale_request_with_old_session_epoch_tag_is_never_replayed_or_rejected() {
+        val store = FakeTokenStore("acctB-access", "acctB-refresh")
+        store.epoch.set(2L)
+        val auth = TokenRefreshAuthenticator(store, baseUrlProvider = { "https://api.example.com/" })
+
+        val requestFromAccountA = Request.Builder()
+            .url("https://api.example.com/api/playlists")
+            .header("Authorization", "Bearer acctA-access")
+            .tag(SessionEpochTag::class.java, SessionEpochTag(1L))
+            .build()
+        val response401 = okhttp3.Response.Builder()
+            .request(requestFromAccountA)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(401)
+            .message("Unauthorized")
+            .build()
+
+        val retried = auth.authenticate(null, response401)
+        assertNull(retried)
+        assertEquals("acctB-access", store.access)
+        assertEquals(0, store.rejectedCalls.get())
+    }
+
+    @Test
     fun boundedHttpReader_returns_null_when_stream_exceeds_limit() {
         val small = BoundedHttpReader.readBytesLimited(ByteArrayInputStream(ByteArray(100)), 100)
         assertEquals(100, small?.size)

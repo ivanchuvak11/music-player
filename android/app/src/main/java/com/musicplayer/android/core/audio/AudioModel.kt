@@ -14,6 +14,8 @@ import com.musicplayer.android.core.network.RadioStationDto
 import com.musicplayer.android.core.network.SoundCloudTrackDto
 import kotlinx.serialization.Serializable
 import java.text.Normalizer
+import com.musicplayer.android.core.online.YouTubeExtractorService
+import com.musicplayer.android.core.search.MultilingualSearchHelper
 
 /**
  * Representation of an audio track regardless of its source (Local, Radio, Jamendo, Audius, SoundCloud).
@@ -54,7 +56,7 @@ data class AudioTrack(
             .setMediaMetadata(metadata)
         // Do not set a single customCacheKey for SoundCloud HLS streams: segments (init.mp4, data*.m4s)
         // would collide under one cache key and cause parsing/Source errors.
-        if (!id.startsWith("soundcloud_")) {
+        if (!id.startsWith("soundcloud_") && !isLocal && !isLiveStream) {
             mediaItemBuilder.setCustomCacheKey(id)
         }
         if (!isLocal && effectiveUriString.startsWith("/api/")) {

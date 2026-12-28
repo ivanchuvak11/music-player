@@ -21,7 +21,7 @@ services:
     restart: unless-stopped
     volumes:
       - redis_data:/data
-    command: ["redis-server", "--appendonly", "yes"]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -44,6 +44,7 @@ services:
       - Jwt__Key=${JWT_KEY:?JWT_KEY must be set in .env}
       - Jwt__Issuer=${JWT_ISSUER:-MusicPlayer.Api}
       - Jwt__Audience=${JWT_AUDIENCE:-MusicPlayer.Android}
+      - Stats__AdminEmails=${STATS_ADMIN_EMAILS:-}
     depends_on:
       postgres:
         condition: service_healthy

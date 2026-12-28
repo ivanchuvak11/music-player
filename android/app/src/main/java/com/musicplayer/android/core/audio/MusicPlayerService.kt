@@ -8,6 +8,7 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import com.musicplayer.android.core.download.TrackDownloadManager
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -47,6 +48,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import com.musicplayer.android.core.online.ExternalPlaylistService
+import com.musicplayer.android.core.online.YouTubeExtractorService
 
 /**
  * Checks whether a Media3 PlaybackException was caused by an expired CDN URL (HTTP 403/410).

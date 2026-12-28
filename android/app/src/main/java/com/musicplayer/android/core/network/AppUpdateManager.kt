@@ -110,6 +110,7 @@ object AppUpdateManager {
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -239,6 +240,7 @@ object AppUpdateManager {
             val tempFile = File(updatesDir, "update.apk.tmp")
             if (tempFile.exists()) tempFile.delete()
 
+            var succeeded = false
             try {
                 val req = Request.Builder()
                     .url(downloadUrl)
@@ -255,7 +257,6 @@ object AppUpdateManager {
                     }
                     val total = body.contentLength().takeIf { it > 0L } ?: expectedSizeBytes
                     var lastReportedMs = 0L
-                    var lastReportedPct = -1
 
                     body.byteStream().use { input ->
                         FileOutputStream(tempFile).use { output ->
@@ -273,8 +274,7 @@ object AppUpdateManager {
                                 if (total > 0L) {
                                     val frac = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
                                     val pct = (frac * 100f).toInt()
-                                    if (pct != lastReportedPct && (now - lastReportedMs >= 100L || pct >= 100)) {
-                                        lastReportedPct = pct
+                                    if (now - lastReportedMs >= 100L || pct >= 100) {
                                         lastReportedMs = now
                                         onProgress(frac)
                                     }
@@ -297,6 +297,7 @@ object AppUpdateManager {
                 }
                 if (targetFile.exists()) targetFile.delete()
                 if (tempFile.renameTo(targetFile)) {
+                    succeeded = true
                     onProgress(1f)
                     targetFile
                 } else {
@@ -304,12 +305,14 @@ object AppUpdateManager {
                     null
                 }
             } catch (e: CancellationException) {
-                runCatching { tempFile.delete() }
                 throw e
             } catch (e: Exception) {
-                runCatching { tempFile.delete() }
                 Log.e(TAG, "Failed to download update APK: ${e.message}")
                 null
+            } finally {
+                if (!succeeded) {
+                    runCatching { if (tempFile.exists()) tempFile.delete() }
+                }
             }
         }
     }

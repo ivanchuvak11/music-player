@@ -119,13 +119,15 @@ flowchart LR
 music-player-android/
 ├── android/                  # Android-застосунок (Gradle, Kotlin, Compose)
 ├── backend/
-│   ├── MusicPlayer.Api/      # ASP.NET Core 8 Web API
-│   └── MusicPlayer.Api.Tests/# Unit та інтеграційні тести API
+│   ├── MusicPlayer.sln       # Єдиний solution для API та тестів
+│   ├── MusicPlayer.Api/      # ASP.NET Core 8 Web API (Services/Core + Services/Providers)
+│   └── MusicPlayer.Api.Tests/# Unit, regression та live-тести API (TestHelpers/)
 ├── docs/
 │   ├── media/                # Демо GIF/MP4 та скріншоти для README
 │   ├── ANDROID_INTEGRATION.md
 │   ├── API.md
-│   └── ARCHITECTURE.md
+│   ├── ARCHITECTURE.md
+│   └── TEAM_TASKS_GUIDE.md
 ├── docker-compose.yml        # PostgreSQL + Redis + API
 └── nginx_musicplayer.conf    # Reverse proxy конфіг для деплою
 ```
@@ -134,27 +136,32 @@ music-player-android/
 
 ## Швидкий старт
 
-### 1. Запуск бекенду локально
+### 1. Запуск повного стеку через Docker Compose
 
-1. Підніміть PostgreSQL 16 та Redis 7:
+1. Скопіюйте приклад змінних середовища й задайте власні секрети (`POSTGRES_PASSWORD`, `JWT_KEY`, `STATS_ADMIN_EMAILS`):
    ```powershell
-   docker compose up -d
+   Copy-Item .env.example .env
    ```
-2. Створіть локальний конфіг із прикладу:
+2. Запустіть PostgreSQL 16, Redis 7 та API:
+   ```powershell
+   docker compose up -d --build
+   ```
+
+Локальні адреси (у режимі Docker Compose):
+- **API Base URL**: `http://127.0.0.1:5116/api`
+- **Health check**: `http://127.0.0.1:5116/api/health`
+
+### 2. Локальний запуск API без Docker (`dotnet run`)
+
+1. Створіть локальний конфіг із прикладу та заповніть `ConnectionStrings:DefaultConnection` (PostgreSQL або SQLite `Data Source=musicplayer.db`), `Jwt:Key` і `Stats:AdminEmails`:
    ```powershell
    Copy-Item backend/MusicPlayer.Api/appsettings.Development.example.json backend/MusicPlayer.Api/appsettings.Development.json
    ```
-   *(Для SoundCloud заповніть `SoundCloud:ClientId` та `SoundCloud:ClientSecret` у `appsettings.Development.json`.)*
-3. Застосуйте міграції EF Core та запустіть API:
+   *(Для SoundCloud достатньо авто-резолву `client_id` або власного `SoundCloud:ClientId`.)*
+2. Запустіть API:
    ```powershell
-   dotnet ef database update --project backend/MusicPlayer.Api
    dotnet run --project backend/MusicPlayer.Api
    ```
-
-Локальні адреси:
-- **API Base URL**: `http://localhost:5116/api`
-- **Health check**: `http://localhost:5116/api/health`
-- **PostgreSQL**: `localhost:5432` | **Redis**: `localhost:6379`
 
 ### 2. Збірка та тести Android-застосунку
 
@@ -189,8 +196,9 @@ cd android
 - `GET /api/radio/by-genre/jazz?limit=20`
 
 #### Авторизація, плейлісти та статистика
-- `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/refresh`
-- `GET/POST /api/playlists`, `GET/POST /api/favorites`, `GET /api/stats`
+- `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/refresh`, `POST /api/auth/revoke`
+- `GET/POST/DELETE /api/playlists`, `GET/POST/DELETE /api/favorites/tracks`
+- `GET /api/stats/user-summary`, `GET /api/stats/system-report` *(admin only)*, `GET /api/stats/overview`
 
 Повна документація API — у [docs/API.md](docs/API.md).
 

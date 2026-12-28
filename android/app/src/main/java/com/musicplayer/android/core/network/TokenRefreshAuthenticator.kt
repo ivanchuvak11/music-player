@@ -15,6 +15,12 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
+ * Tagged onto outgoing authenticated backend requests so [TokenRefreshAuthenticator]
+ * never replays an in-flight request from one account using another account's JWT.
+ */
+data class SessionEpochTag(val epoch: Long)
+
+/**
  * Token persistence bridge used by [TokenRefreshAuthenticator] so OkHttp authentication
  * can be unit tested independently of Android EncryptedSharedPreferences.
  */
@@ -100,7 +106,11 @@ class TokenRefreshAuthenticator(
         }
 
         synchronized(refreshLock) {
+            val requestEpoch = response.request.tag(SessionEpochTag::class.java)?.epoch
             val epochBeforeRefresh = tokenStore.getSessionEpoch()
+            if (requestEpoch != null && requestEpoch != epochBeforeRefresh) {
+                return null
+            }
             val latestToken = tokenStore.getAccessToken()
             // Another concurrent request already rotated the access token -> reuse it without calling /refresh again
             if (!latestToken.isNullOrBlank() && latestToken != failedToken) {

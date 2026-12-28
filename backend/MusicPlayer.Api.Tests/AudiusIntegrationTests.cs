@@ -5,6 +5,7 @@ using MusicPlayer.Api.Services;
 
 namespace MusicPlayer.Api.Tests;
 
+[Trait("Category", "Live")]
 public class AudiusIntegrationTests
 {
     [Fact]

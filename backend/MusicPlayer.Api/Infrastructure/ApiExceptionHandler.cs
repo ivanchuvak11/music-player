@@ -26,7 +26,7 @@ public sealed class ApiExceptionHandler : IExceptionHandler
         {
             ExternalServiceConfigurationException =>
                 (StatusCodes.Status503ServiceUnavailable, "External service is not configured"),
-            TaskCanceledException =>
+            TaskCanceledException or TimeoutException =>
                 (StatusCodes.Status504GatewayTimeout, "External service timed out"),
             HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable } =>
                 (StatusCodes.Status503ServiceUnavailable, "External service is temporarily unavailable"),

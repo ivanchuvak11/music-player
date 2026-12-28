@@ -8,6 +8,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.musicplayer.android.core.online.YouTubeExtractorService
+import com.musicplayer.android.core.download.TrackDownloadManager
 
 class AutoplayAndSimilarTracksTest {
 

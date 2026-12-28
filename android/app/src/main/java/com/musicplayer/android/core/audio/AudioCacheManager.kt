@@ -1,14 +1,17 @@
 package com.musicplayer.android.core.audio
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheEvictor
@@ -16,7 +19,10 @@ import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
 import java.util.TreeSet
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import com.musicplayer.android.core.download.TrackDownloadManager
+import com.musicplayer.android.core.lyrics.AndroidAudioEnvelopeReader
 
 /**
  * LRU [CacheEvictor] whose byte ceiling can be updated dynamically at runtime
@@ -25,6 +31,7 @@ import java.util.concurrent.atomic.AtomicLong
 @OptIn(UnstableApi::class)
 internal class DynamicLruCacheEvictor(initialMaxBytes: Long) : CacheEvictor {
 
+    private val lock = Any()
     private val maxBytesRef = AtomicLong(initialMaxBytes.coerceAtLeast(1L))
     private val leastRecentlyUsed = TreeSet<CacheSpan> { lhs, rhs ->
         val timestampCmp = lhs.lastTouchTimestamp.compareTo(rhs.lastTouchTimestamp)
@@ -49,35 +56,40 @@ internal class DynamicLruCacheEvictor(initialMaxBytes: Long) : CacheEvictor {
         // No-op
     }
 
-    @Synchronized
     override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) {
         if (length != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
             evictCache(cache, length)
         }
     }
 
-    @Synchronized
     override fun onSpanAdded(cache: Cache, span: CacheSpan) {
-        if (leastRecentlyUsed.add(span)) {
-            currentSize += span.length
+        synchronized(lock) {
+            if (leastRecentlyUsed.add(span)) {
+                currentSize += span.length
+            }
         }
         evictCache(cache, 0L)
     }
 
-    @Synchronized
     override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
-        if (leastRecentlyUsed.remove(span)) {
-            currentSize = (currentSize - span.length).coerceAtLeast(0L)
+        synchronized(lock) {
+            if (leastRecentlyUsed.remove(span)) {
+                currentSize = (currentSize - span.length).coerceAtLeast(0L)
+            }
         }
     }
 
-    @Synchronized
     override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) {
-        onSpanRemoved(cache, oldSpan)
-        onSpanAdded(cache, newSpan)
+        synchronized(lock) {
+            if (leastRecentlyUsed.remove(oldSpan)) {
+                currentSize = (currentSize - oldSpan.length).coerceAtLeast(0L)
+            }
+            if (leastRecentlyUsed.add(newSpan)) {
+                currentSize += newSpan.length
+            }
+        }
     }
 
-    @Synchronized
     fun updateMaxBytes(cache: Cache?, newMaxBytes: Long) {
         maxBytesRef.set(newMaxBytes.coerceAtLeast(1L))
         if (cache != null) {
@@ -87,15 +99,19 @@ internal class DynamicLruCacheEvictor(initialMaxBytes: Long) : CacheEvictor {
 
     private fun evictCache(cache: Cache, requiredSpace: Long) {
         val limit = maxBytesRef.get()
-        while (currentSize + requiredSpace > limit && leastRecentlyUsed.isNotEmpty()) {
-            val oldest = leastRecentlyUsed.first()
-            try {
-                cache.removeSpan(oldest)
-            } catch (_: Throwable) {
-                if (leastRecentlyUsed.remove(oldest)) {
-                    currentSize = (currentSize - oldest.length).coerceAtLeast(0L)
+        while (true) {
+            val oldest = synchronized(lock) {
+                if (currentSize + requiredSpace <= limit || leastRecentlyUsed.isEmpty()) {
+                    null
+                } else {
+                    leastRecentlyUsed.first().also { span ->
+                        leastRecentlyUsed.remove(span)
+                        currentSize = (currentSize - span.length).coerceAtLeast(0L)
+                    }
                 }
-            }
+            } ?: break
+            // Call into SimpleCache OUTSIDE our monitor to prevent AB-BA deadlocks.
+            runCatching { cache.removeSpan(oldest) }
         }
     }
 }
@@ -111,8 +127,61 @@ object AudioCacheManager {
     const val DEFAULT_CACHE_LIMIT_MB = 128
     val CACHE_LIMIT_OPTIONS_MB = listOf(50, 128, 256)
 
+    private val cacheMaintenanceExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "AudioCacheMaintenance").apply { isDaemon = true }
+    }
+
+    private val LOCAL_SCHEMES = setOf("file", "content", "asset", "android.resource")
+
+    internal fun shouldBypassCache(uriScheme: String?, key: String?, flags: Int): Boolean {
+        val scheme = uriScheme?.lowercase()
+        if (scheme in LOCAL_SCHEMES) return true
+        if (key?.startsWith("radio_", ignoreCase = true) == true) return true
+        if ((flags and DataSpec.FLAG_DONT_CACHE_IF_LENGTH_UNKNOWN) != 0) return true
+        return false
+    }
+
+    internal fun shouldBypassCache(dataSpec: DataSpec): Boolean =
+        shouldBypassCache(dataSpec.uri.scheme, dataSpec.key, dataSpec.flags)
+
+    private class RoutingCacheDataSource(
+        private val upstream: DataSource,
+        private val cached: DataSource
+    ) : DataSource {
+        private var active: DataSource? = null
+
+        override fun addTransferListener(transferListener: TransferListener) {
+            upstream.addTransferListener(transferListener)
+            cached.addTransferListener(transferListener)
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            val target = if (shouldBypassCache(dataSpec)) upstream else cached
+            active = target
+            return target.open(dataSpec)
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            return active?.read(buffer, offset, length) ?: -1
+        }
+
+        override fun getUri(): Uri? = active?.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> =
+            active?.responseHeaders ?: emptyMap()
+
+        override fun close() {
+            val toClose = active
+            active = null
+            toClose?.close()
+        }
+    }
+
+    @Volatile
     private var simpleCache: SimpleCache? = null
+    @Volatile
     private var activeCacheDir: File? = null
+    @Volatile
     private var activeEvictor: DynamicLruCacheEvictor? = null
 
     fun getMaxCacheLimitMb(context: Context): Int {
@@ -125,8 +194,12 @@ object AudioCacheManager {
         val safeMb = if (limitMb in CACHE_LIMIT_OPTIONS_MB) limitMb else DEFAULT_CACHE_LIMIT_MB
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putInt(KEY_MAX_CACHE_MB, safeMb).apply()
-        synchronized(this) {
-            activeEvictor?.updateMaxBytes(simpleCache, safeMb.toLong() * 1024L * 1024L)
+        val (cacheSnapshot, evictorSnapshot) = synchronized(this) { simpleCache to activeEvictor }
+        val newLimitBytes = safeMb.toLong() * 1024L * 1024L
+        if (evictorSnapshot != null) {
+            cacheMaintenanceExecutor.execute {
+                evictorSnapshot.updateMaxBytes(cacheSnapshot, newLimitBytes)
+            }
         }
     }
 
@@ -202,10 +275,17 @@ object AudioCacheManager {
 
         val defaultDataSourceFactory = DefaultDataSource.Factory(appContext, httpDataSourceFactory)
 
-        return CacheDataSource.Factory()
+        val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(getCache(appContext))
             .setUpstreamDataSourceFactory(defaultDataSourceFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+        return DataSource.Factory {
+            RoutingCacheDataSource(
+                upstream = defaultDataSourceFactory.createDataSource(),
+                cached = cacheDataSourceFactory.createDataSource()
+            )
+        }
     }
 
     fun isTrackCached(context: Context, audioUrl: String): Boolean {

@@ -46,6 +46,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,10 +69,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import com.musicplayer.android.R
 import com.musicplayer.android.core.audio.AudioTrack
-import com.musicplayer.android.core.audio.LrcParser
-import com.musicplayer.android.core.audio.LyricsLine
-import com.musicplayer.android.core.audio.LyricsSource
-import com.musicplayer.android.core.audio.LyricsUiState
+import com.musicplayer.android.core.lyrics.LrcParser
+import com.musicplayer.android.core.lyrics.LyricsLine
+import com.musicplayer.android.core.lyrics.LyricsSource
+import com.musicplayer.android.core.lyrics.LyricsUiState
 import com.musicplayer.android.core.audio.PlaybackState
 import com.musicplayer.android.core.audio.areTrackIdsEqual
 import com.musicplayer.android.core.viewmodel.MainPlayerViewModel
@@ -202,7 +203,7 @@ fun NowPlayingSheet(
     var showEqualizerDialog by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
     var showLyricsHint by remember { mutableStateOf(!viewModel.hasSeenLyricsHint()) }
-    val audioEffectsState by viewModel.audioEffectsState.collectAsState()
+    val audioEffectsState by viewModel.audioEffectsState.collectAsStateWithLifecycle()
     val sheetScrollState = rememberScrollState()
 
     LaunchedEffect(showLyrics) {
@@ -447,7 +448,7 @@ fun NowPlayingSheet(
                     label = "NowPlayingStage"
                 ) { lyricsVisible ->
                     if (lyricsVisible) {
-                        val lyricsState by viewModel.lyricsState.collectAsState()
+                        val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
                         LaunchedEffect(activeTrack.id, playbackState.currentTrack?.id) {
                             if (playbackState.currentTrack != null && viewModel.lyricsState.value is LyricsUiState.Idle) {
                                 viewModel.loadLyricsForCurrentTrack(forceRefresh = false)
@@ -793,11 +794,11 @@ fun NowPlayingSheet(
             } else {
                 Icons.Rounded.Repeat
             }
-            val downloadedTrackIds by viewModel.downloadedTrackIds.collectAsState()
+            val downloadedTrackIds by viewModel.downloadedTrackIds.collectAsStateWithLifecycle()
             val isDownloaded = remember(activeTrack.id, downloadedTrackIds) {
                 downloadedTrackIds.any { areTrackIdsEqual(it, activeTrack.id) }
             }
-            val downloadProgress by viewModel.downloadProgress.collectAsState()
+            val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
             val activeProgress = downloadProgress[activeTrack.id]
 
             Row(

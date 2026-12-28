@@ -1,7 +1,10 @@
 package com.musicplayer.android.core.audio
 
 import com.musicplayer.android.core.database.CachedTrackDao
+import com.musicplayer.android.core.online.ExternalPlaylistSummary
+import com.musicplayer.android.core.lyrics.AndroidAudioEnvelopeReader
 import com.musicplayer.android.core.network.MusicApiService
+import com.musicplayer.android.core.search.MusicSearchUseCase
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -30,6 +33,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import com.musicplayer.android.core.online.ExternalPlaylistService
+import com.musicplayer.android.core.lyrics.LrcParser
+import com.musicplayer.android.core.lyrics.LyricsFetchResult
+import com.musicplayer.android.core.lyrics.LyricsLine
+import com.musicplayer.android.core.lyrics.LyricsService
 
 class Wave4SearchLyricsEffectsScannerTest {
 

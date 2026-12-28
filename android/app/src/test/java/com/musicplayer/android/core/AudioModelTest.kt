@@ -599,8 +599,8 @@ class AudioModelTest {
 
     @Test
     fun testTrackDownloadManagerConstants() {
-        assertEquals(150L * 1024 * 1024, com.musicplayer.android.core.audio.TrackDownloadManager.MAX_FILE_SIZE_BYTES)
-        assertEquals(50L * 1024, com.musicplayer.android.core.audio.TrackDownloadManager.MIN_FILE_SIZE_BYTES)
+        assertEquals(150L * 1024 * 1024, com.musicplayer.android.core.download.TrackDownloadManager.MAX_FILE_SIZE_BYTES)
+        assertEquals(50L * 1024, com.musicplayer.android.core.download.TrackDownloadManager.MIN_FILE_SIZE_BYTES)
     }
 
     @Test

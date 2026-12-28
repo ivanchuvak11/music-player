@@ -83,7 +83,8 @@ fun ProfileScreen(
     onClearAudioCache: () -> Long,
     onOpenFavorites: () -> Unit,
     onOpenPlaylists: () -> Unit,
-    onOpenOnDeviceLibrary: () -> Unit
+    onOpenOnDeviceLibrary: () -> Unit,
+    onCheckForUpdates: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -155,7 +156,11 @@ fun ProfileScreen(
                     "Дозволь «Показувати поверх інших додатків» і повернись",
                     Toast.LENGTH_LONG
                 ).show()
-                context.startActivity(OverlayPillService.permissionIntent(context))
+                runCatching {
+                    context.startActivity(OverlayPillService.permissionIntent(context))
+                }.onFailure {
+                    Toast.makeText(context, "Не вдалося відкрити налаштування дозволу", Toast.LENGTH_SHORT).show()
+                }
             }
         } else {
             pendingOverlayEnable = false
@@ -992,7 +997,20 @@ fun ProfileScreen(
                     }
                 }
             },
-            confirmButton = {}
+            confirmButton = {
+                if (onCheckForUpdates != null) {
+                    TextButton(onClick = {
+                        showVersionChangelogDialog = false
+                        onCheckForUpdates()
+                    }) {
+                        Text(
+                            text = "Перевірити оновлення",
+                            color = DarkRefTheme.AccentAmber,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         )
     }
 

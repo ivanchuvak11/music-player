@@ -8,6 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
+import com.musicplayer.android.core.online.YouTubeExtractorService
 
 /**
  * AutoplayService — Multi-Source Contextual & Semantic Music Similarity.

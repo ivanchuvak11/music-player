@@ -133,12 +133,13 @@ fun EqualizerDialog(
                 Switch(
                     checked = audioEffectsState.isEnabled,
                     onCheckedChange = { desired ->
-                        viewModel.setEqualizerEnabled(desired)
-                        Toast.makeText(
-                            context,
-                            if (desired) "Еквалайзер увімкнено" else "Еквалайзер вимкнено",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        val applied = viewModel.setEqualizerEnabled(desired)
+                        val msg = when {
+                            desired && applied -> "Еквалайзер увімкнено"
+                            desired && !applied -> "Не вдалося увімкнути еквалайзер на цьому пристрої"
+                            else -> "Еквалайзер вимкнено"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = DarkRefTheme.BackgroundDark,

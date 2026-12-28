@@ -8,6 +8,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import com.musicplayer.android.MainActivity
+import com.musicplayer.android.MusicPlayerApp
+import com.musicplayer.android.core.audio.PlayerController
 import com.musicplayer.android.core.audio.PlayerControllerImpl
 import com.musicplayer.android.core.session.SavedPlaybackSession
 import com.musicplayer.android.core.session.SessionManager
@@ -35,7 +37,8 @@ class OverlayWindowHost(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var windowManager: WindowManager? = null
-    private var controller: PlayerControllerImpl? = null
+    private var controller: PlayerController? = null
+    private var ownsController: Boolean = false
     private var savedSession: SavedPlaybackSession? = null
 
     private var collapsedView: CollapsedIslandTouchView? = null
@@ -52,7 +55,14 @@ class OverlayWindowHost(
             val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return false
             windowManager = wm
 
-            val ctrl = PlayerControllerImpl(context.applicationContext)
+            val appContainer = (context.applicationContext as? MusicPlayerApp)?.container
+            val ctrl: PlayerController = if (appContainer != null) {
+                ownsController = false
+                appContainer.playerController
+            } else {
+                ownsController = true
+                PlayerControllerImpl(context.applicationContext)
+            }
             controller = ctrl
 
             val density = context.resources.displayMetrics.density
@@ -226,7 +236,7 @@ class OverlayWindowHost(
         }
     }
 
-    private fun renderCurrentState(ctrl: PlayerControllerImpl) {
+    private fun renderCurrentState(ctrl: PlayerController) {
         val state = ctrl.playbackState.value
         val activeTrack = state.currentTrack
         if (activeTrack != null) {
@@ -254,7 +264,7 @@ class OverlayWindowHost(
         }
     }
 
-    private fun handlePlayPause(ctrl: PlayerControllerImpl) {
+    private fun handlePlayPause(ctrl: PlayerController) {
         val state = ctrl.playbackState.value
         if (state.currentTrack != null) {
             if (state.isPlaying) ctrl.pause() else ctrl.play()
@@ -273,7 +283,7 @@ class OverlayWindowHost(
         }
     }
 
-    private fun handleNext(ctrl: PlayerControllerImpl) {
+    private fun handleNext(ctrl: PlayerController) {
         if (ctrl.playbackState.value.currentTrack != null) {
             ctrl.playNext()
         } else {
@@ -285,7 +295,7 @@ class OverlayWindowHost(
         }
     }
 
-    private fun handlePrevious(ctrl: PlayerControllerImpl) {
+    private fun handlePrevious(ctrl: PlayerController) {
         if (ctrl.playbackState.value.currentTrack != null) {
             ctrl.playPrevious()
         } else {
@@ -334,7 +344,10 @@ class OverlayWindowHost(
             expandedView = null
             collapsedParams = null
             expandedParams = null
-            controller?.release()
+            if (ownsController) {
+                controller?.release()
+            }
+            ownsController = false
             controller = null
             scope.cancel()
         } catch (t: Throwable) {

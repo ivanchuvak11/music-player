@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +67,8 @@ fun MiniPlayer(
     )
     val swipeThresholdPx = with(LocalDensity.current) { 52.dp.toPx() }
     var horizontalDragAccum by remember { mutableFloatStateOf(0f) }
+    val latestOnPrevious by rememberUpdatedState(onPrevious)
+    val latestOnNext by rememberUpdatedState(onNext)
 
     Box(
         modifier = modifier
@@ -77,14 +80,14 @@ fun MiniPlayer(
                 color = if (playbackState.isPlaying) DarkRefTheme.AccentAmber.copy(alpha = 0.42f) else DarkRefTheme.HairlineBorder,
                 shape = dockShape
             )
-            .pointerInput(onPrevious, onNext) {
+            .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { horizontalDragAccum = 0f },
                     onDragEnd = {
                         if (horizontalDragAccum <= -swipeThresholdPx) {
-                            onNext()
+                            latestOnNext()
                         } else if (horizontalDragAccum >= swipeThresholdPx) {
-                            onPrevious()
+                            latestOnPrevious()
                         }
                         horizontalDragAccum = 0f
                     },

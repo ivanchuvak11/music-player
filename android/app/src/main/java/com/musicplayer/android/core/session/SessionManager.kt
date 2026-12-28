@@ -322,6 +322,18 @@ class SessionManager(context: Context) {
         }
     }
 
+    fun updateUserProfile(userId: Int, username: String, email: String) {
+        if (!isEncrypted) return
+        synchronized(sessionStateLock) {
+            prefs.edit().apply {
+                putInt(KEY_USER_ID, userId)
+                putString(KEY_USERNAME, username)
+                putString(KEY_EMAIL, email)
+                apply()
+            }
+        }
+    }
+
     fun updateTokens(accessToken: String, refreshToken: String? = null) {
         if (!isEncrypted) return
         synchronized(sessionStateLock) {

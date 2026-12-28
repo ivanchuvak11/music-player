@@ -13,6 +13,13 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import com.musicplayer.android.core.lyrics.LrcLibTrackDto
+import com.musicplayer.android.core.lyrics.LrcParser
+import com.musicplayer.android.core.lyrics.LyricsAlignmentEngine
+import com.musicplayer.android.core.lyrics.LyricsFetchResult
+import com.musicplayer.android.core.lyrics.LyricsLine
+import com.musicplayer.android.core.lyrics.LyricsService
+import com.musicplayer.android.core.lyrics.LyricsSource
 
 class LyricsTest {
 

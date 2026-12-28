@@ -26,6 +26,7 @@ public class CoverServiceTests
     }
 
     [Fact]
+    [Trait("Category", "Live")]
     public async Task GetCoverAsync_returns_high_resolution_artwork_for_known_track()
     {
         var result = await _coverService.GetCoverAsync("Queen", "Bohemian Rhapsody");
@@ -45,6 +46,7 @@ public class CoverServiceTests
     }
 
     [Fact]
+    [Trait("Category", "Live")]
     public async Task CoversController_Search_returns_ok_with_cover()
     {
         var controller = new CoversController(_coverService);
@@ -57,6 +59,7 @@ public class CoverServiceTests
     }
 
     [Fact]
+    [Trait("Category", "Live")]
     public async Task CoversController_GetImage_returns_redirect_result()
     {
         var controller = new CoversController(_coverService);
