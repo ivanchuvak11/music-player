@@ -16,26 +16,6 @@
 
 ---
 
-## Демо
-
-<div align="center">
-  <img src="docs/media/demo.gif" alt="Music Player Android Demo" width="290" />
-  <br />
-  <sub>Головна стрічка → Добірки й жанри → Профіль і теми → Миттєве перемикання на бежеву тему з автоконтрастом → Жива HSV-палітра • <a href="docs/media/demo.mp4">Відео MP4 (480×1066)</a></sub>
-</div>
-
-### Скріншоти
-
-<div align="center">
-
-| Головна (Темна) | Добірки та жанри | Бежева (Автоконтраст) | HSV-палітра |
-| :---: | :---: | :---: | :---: |
-| <img src="docs/media/home.png" alt="Home dark theme" width="190" /> | <img src="docs/media/curated.png" alt="Curated playlists and genres" width="190" /> | <img src="docs/media/beige_home.png" alt="Beige light theme with auto-contrast" width="190" /> | <img src="docs/media/palette.png" alt="Live HSV theme color picker" width="190" /> |
-
-</div>
-
----
-
 ## Як усе працює під капотом
 
 ### 1. Аудіо-пайплайн та відтворення (`Media3 ExoPlayer`)
@@ -122,12 +102,11 @@ music-player-android/
 │   ├── MusicPlayer.sln       # Єдиний solution для API та тестів
 │   ├── MusicPlayer.Api/      # ASP.NET Core 8 Web API (Services/Core + Services/Providers)
 │   └── MusicPlayer.Api.Tests/# Unit, regression та live-тести API (TestHelpers/)
+├── desktop/                  # Windows-застосунок (Tauri v2 + WebView2)
 ├── docs/
-│   ├── media/                # Демо GIF/MP4 та скріншоти для README
-│   ├── ANDROID_INTEGRATION.md
-│   ├── API.md
-│   ├── ARCHITECTURE.md
-│   └── TEAM_TASKS_GUIDE.md
+│   ├── API.md                # Довідник API-ендпоінтів
+│   ├── ARCHITECTURE.md       # Архітектура системи
+│   └── PROJECT_MAP_UA.md     # Повна карта проєкту українською
 ├── docker-compose.yml        # PostgreSQL + Redis + API
 └── nginx_musicplayer.conf    # Reverse proxy конфіг для деплою
 ```
