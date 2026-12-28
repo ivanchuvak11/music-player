@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using MusicPlayer.Api.Infrastructure;
 using MusicPlayer.Api.Services;
 
 namespace MusicPlayer.Api.Controllers;
@@ -7,6 +9,7 @@ namespace MusicPlayer.Api.Controllers;
 [ApiController]
 [Route("api/covers")]
 [AllowAnonymous]
+[EnableRateLimiting("covers")]
 public class CoversController : ControllerBase
 {
     private readonly CoverService _coverService;
@@ -74,6 +77,15 @@ public class CoversController : ControllerBase
             });
         }
 
-        return Redirect(cover.HighResArtworkUrl ?? cover.ArtworkUrl);
+        var targetUrl = cover.HighResArtworkUrl ?? cover.ArtworkUrl;
+        if (!UrlSafetyValidator.IsSafeExternalHttpUrl(targetUrl, out _))
+        {
+            return StatusCode(StatusCodes.Status502BadGateway, new
+            {
+                message = "Invalid cover artwork URL."
+            });
+        }
+
+        return Redirect(targetUrl);
     }
 }

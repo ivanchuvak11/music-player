@@ -1,12 +1,20 @@
 package com.musicplayer.android.core.network
 
+import okhttp3.HttpUrl
+
 /**
  * Single source of truth for all backend endpoints and streaming fallback configuration.
  */
 object ServerConfig {
-    const val PRODUCTION_BASE_URL = "http://89.168.123.71:5116/"
+    const val PRODUCTION_BASE_URL = "https://89.168.123.71/"
     const val DEFAULT_LOCAL_BASE_URL = PRODUCTION_BASE_URL
     const val DEFAULT_BASE_URL = PRODUCTION_BASE_URL
+
+    fun isSecureOrLoopbackUrl(url: HttpUrl): Boolean {
+        if (url.isHttps) return true
+        val host = url.host.lowercase()
+        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "10.0.2.2"
+    }
 
     /**
      * Resolves absolute stream URL for external track providers.

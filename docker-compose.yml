@@ -4,15 +4,13 @@ services:
     container_name: music-player-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: music_player
-      POSTGRES_USER: music_player
-      POSTGRES_PASSWORD: music_player_password
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: ${POSTGRES_DB:-music_player}
+      POSTGRES_USER: ${POSTGRES_USER:-music_player}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U music_player -d music_player"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-music_player} -d ${POSTGRES_DB:-music_player}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -21,11 +19,9 @@ services:
     image: redis:7-alpine
     container_name: music-player-redis
     restart: unless-stopped
-    ports:
-      - "6379:6379"
     volumes:
       - redis_data:/data
-    command: ["redis-server", "--appendonly", "yes"]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -39,15 +35,16 @@ services:
     container_name: music-player-api
     restart: unless-stopped
     ports:
-      - "5116:5116"
+      - "127.0.0.1:5116:5116"
     environment:
-      - ASPNETCORE_ENVIRONMENT=Development
+      - ASPNETCORE_ENVIRONMENT=${ASPNETCORE_ENVIRONMENT:-Production}
       - ASPNETCORE_URLS=http://+:5116
-      - ConnectionStrings__DefaultConnection=Host=postgres;Port=5432;Database=music_player;Username=music_player;Password=music_player_password
+      - ConnectionStrings__DefaultConnection=Host=postgres;Port=5432;Database=${POSTGRES_DB:-music_player};Username=${POSTGRES_USER:-music_player};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       - ConnectionStrings__Redis=redis:6379
-      - Jwt__Key=local-development-secret-key-for-music-player-api-2026
-      - Jwt__Issuer=MusicPlayer.Api
-      - Jwt__Audience=MusicPlayer.Android
+      - Jwt__Key=${JWT_KEY:?JWT_KEY must be set in .env}
+      - Jwt__Issuer=${JWT_ISSUER:-MusicPlayer.Api}
+      - Jwt__Audience=${JWT_AUDIENCE:-MusicPlayer.Android}
+      - Stats__AdminEmails=${STATS_ADMIN_EMAILS:-}
     depends_on:
       postgres:
         condition: service_healthy

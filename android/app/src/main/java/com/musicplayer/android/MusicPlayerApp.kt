@@ -8,13 +8,18 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.musicplayer.android.di.AppServices
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MusicPlayerApp : Application(), ImageLoaderFactory {
+    lateinit var container: AppServices
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        container = AppServices(this)
         com.musicplayer.android.ui.theme.AppAppearanceStore.init(this)
         com.musicplayer.android.core.audio.UnplayableTrackRegistry.init(this)
 
@@ -62,7 +67,7 @@ class MusicPlayerApp : Application(), ImageLoaderFactory {
                 Coil.imageLoader(this).memoryCache?.clear()
                 if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
                     com.musicplayer.android.core.audio.AudioArtworkFetcher.clearCache()
-                    com.musicplayer.android.core.audio.YouTubeExtractorService.trimMemory()
+                    com.musicplayer.android.core.online.YouTubeExtractorService.trimMemory()
                     com.musicplayer.android.core.audio.AutoplayService.clearCache()
                 }
             } catch (_: Throwable) {
@@ -76,7 +81,7 @@ class MusicPlayerApp : Application(), ImageLoaderFactory {
         try {
             Coil.imageLoader(this).memoryCache?.clear()
             com.musicplayer.android.core.audio.AudioArtworkFetcher.clearCache()
-            com.musicplayer.android.core.audio.YouTubeExtractorService.trimMemory()
+            com.musicplayer.android.core.online.YouTubeExtractorService.trimMemory()
             com.musicplayer.android.core.audio.AutoplayService.clearCache()
         } catch (_: Throwable) {
             // Non-fatal

@@ -12,7 +12,7 @@
 - Coroutines / StateFlow
 
 ### Backend
-- ASP.NET Core 10
+- ASP.NET Core 8.0
 - Entity Framework Core
 - PostgreSQL
 - Redis
@@ -26,6 +26,8 @@ Redis використовується для кешування read-only за�
 - Audius track metadata: 30 хвилин
 - SoundCloud search: 5 хвилин
 - SoundCloud track metadata: 30 хвилин
+- SoundCloud stream URL: 30 хвилин
+- Covers (iTunes / Deezer): 7 днів
 - Jamendo search: 10 хвилин
 - Jamendo track metadata: 1 година
 - YouTube search: 10 хвилин

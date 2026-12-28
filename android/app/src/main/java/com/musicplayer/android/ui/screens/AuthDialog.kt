@@ -266,20 +266,25 @@ fun AuthDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                val isDebugBuild = remember(context) {
+                    (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                }
+                if (isDebugBuild) {
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                TextButton(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        emailInput = "ivan@example.com"
-                        passwordInput = "Test12345"
+                    TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            emailInput = "ivan@example.com"
+                            passwordInput = "Test12345"
+                        }
+                    ) {
+                        Text(
+                            text = stringResource(R.string.account_demo_btn),
+                            fontSize = 12.sp,
+                            color = DarkRefTheme.AccentAmber
+                        )
                     }
-                ) {
-                    Text(
-                        text = stringResource(R.string.account_demo_btn),
-                        fontSize = 12.sp,
-                        color = DarkRefTheme.AccentAmber
-                    )
                 }
             }
 

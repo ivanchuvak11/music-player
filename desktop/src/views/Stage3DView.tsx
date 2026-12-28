@@ -110,7 +110,7 @@ export const Stage3DView: React.FC = () => {
           <div className="stage-lyrics-split">
             <div className="bh-card pos-0" style={{ margin: '0 auto' }} onClick={togglePlay}>
               <div className="bh-card-art">
-                <CoverImage src={currentTrack.artworkUrl} title={currentTrack.title} source={currentTrack.source} eager />
+                <CoverImage src={currentTrack.artworkUrl} title={currentTrack.title} source={currentTrack.source} eager quality="high" />
               </div>
               <div className="meta">
                 <div style={{ fontSize: 15, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -181,7 +181,7 @@ export const Stage3DView: React.FC = () => {
                   onClick={() => (off === 0 ? togglePlay() : void playTrack(item, pool))}
                 >
                   <div className="bh-card-art">
-                    <CoverImage src={item.artworkUrl} title={item.title} source={item.source} eager />
+                    <CoverImage src={item.artworkUrl} title={item.title} source={item.source} eager quality="high" />
                   </div>
                   <div className="meta">
                     <div style={{ fontSize: off === 0 ? 15 : 12.5, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>

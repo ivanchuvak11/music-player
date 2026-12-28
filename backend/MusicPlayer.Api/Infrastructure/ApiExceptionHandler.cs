@@ -1,6 +1,7 @@
+using System.Net;
+using System.Text.Json;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
-using System.Text.Json;
 
 namespace MusicPlayer.Api.Infrastructure;
 
@@ -25,8 +26,10 @@ public sealed class ApiExceptionHandler : IExceptionHandler
         {
             ExternalServiceConfigurationException =>
                 (StatusCodes.Status503ServiceUnavailable, "External service is not configured"),
-            TaskCanceledException =>
+            TaskCanceledException or TimeoutException =>
                 (StatusCodes.Status504GatewayTimeout, "External service timed out"),
+            HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable } =>
+                (StatusCodes.Status503ServiceUnavailable, "External service is temporarily unavailable"),
             HttpRequestException =>
                 (StatusCodes.Status502BadGateway, "External service request failed"),
             JsonException =>
@@ -41,6 +44,11 @@ public sealed class ApiExceptionHandler : IExceptionHandler
             httpContext.Request.Method,
             httpContext.Request.Path,
             statusCode);
+
+        if (httpContext.Response.HasStarted)
+        {
+            return true;
+        }
 
         httpContext.Response.StatusCode = statusCode;
 

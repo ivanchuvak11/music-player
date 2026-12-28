@@ -134,4 +134,29 @@ class PlaybackRecoveryAndQueuePersistenceTest {
         )
         assertEquals(null, noneLeft)
     }
+
+    @Test
+    fun buildQueuePersistenceSignature_detectsUrlChangesForSameTrackId() {
+        val q1 = listOf(AudioTrack("sc_1", "Song", "Artist", "https://old.example/stream"))
+        val q2 = listOf(AudioTrack("sc_1", "Song", "Artist", "https://new.example/stream"))
+        val sig1 = com.musicplayer.android.core.viewmodel.MainPlayerViewModel.buildQueuePersistenceSignature(q1, 0)
+        val sig2 = com.musicplayer.android.core.viewmodel.MainPlayerViewModel.buildQueuePersistenceSignature(q2, 0)
+        assertTrue("Changing track audioUrl must change persistence signature", sig1 != sig2)
+    }
+
+    @Test
+    fun shouldAutoplayAdvanceAfterAppend_respectsManualPause() {
+        assertTrue(
+            com.musicplayer.android.core.viewmodel.MainPlayerViewModel
+                .shouldAutoplayAdvanceAfterAppend(isEnded = true, isPlaying = false, userManuallyPaused = false)
+        )
+        assertFalse(
+            com.musicplayer.android.core.viewmodel.MainPlayerViewModel
+                .shouldAutoplayAdvanceAfterAppend(isEnded = true, isPlaying = false, userManuallyPaused = true)
+        )
+        assertFalse(
+            com.musicplayer.android.core.viewmodel.MainPlayerViewModel
+                .shouldAutoplayAdvanceAfterAppend(isEnded = false, isPlaying = false, userManuallyPaused = false)
+        )
+    }
 }

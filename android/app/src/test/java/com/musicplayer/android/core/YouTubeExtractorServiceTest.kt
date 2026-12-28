@@ -1,6 +1,6 @@
 package com.musicplayer.android.core
 
-import com.musicplayer.android.core.audio.YouTubeExtractorService
+import com.musicplayer.android.core.online.YouTubeExtractorService
 import org.junit.Test
 
 class YouTubeExtractorServiceTest {

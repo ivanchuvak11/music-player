@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.jetbrains.kotlin.android)
@@ -13,8 +15,8 @@ android {
         applicationId = "com.musicplayer.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 17
-        versionName = "1.1.3"
+        versionCode = 18
+        versionName = "1.1.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -23,15 +25,29 @@ android {
         resourceConfigurations += listOf("uk", "en")
     }
 
+    val keystoreProps = Properties().apply {
+        val propsFile = rootProject.file("keystore.properties")
+        if (propsFile.isFile) {
+            propsFile.inputStream().use { load(it) }
+        }
+    }
+    fun resolveSigningProp(name: String): String? =
+        System.getenv(name)?.takeIf { it.isNotBlank() }
+            ?: (project.findProperty(name) as? String)?.takeIf { it.isNotBlank() }
+            ?: keystoreProps.getProperty(name)?.takeIf { it.isNotBlank() }
+
+    val releaseStoreFilePath = resolveSigningProp("RELEASE_STORE_FILE")
+    val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() && file(releaseStoreFilePath).exists()
+    val allowDebugReleaseSigning = project.hasProperty("allowDebugReleaseSigning")
+
     signingConfigs {
         create("release") {
-            val storeFilePath = System.getenv("RELEASE_STORE_FILE") ?: (project.findProperty("RELEASE_STORE_FILE") as? String)
-            if (!storeFilePath.isNullOrBlank() && file(storeFilePath).exists()) {
-                storeFile = file(storeFilePath)
-                storePassword = System.getenv("RELEASE_STORE_PASSWORD") ?: (project.findProperty("RELEASE_STORE_PASSWORD") as? String ?: "")
-                keyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: (project.findProperty("RELEASE_KEY_ALIAS") as? String ?: "")
-                keyPassword = System.getenv("RELEASE_KEY_PASSWORD") ?: (project.findProperty("RELEASE_KEY_PASSWORD") as? String ?: "")
-            } else {
+            if (hasReleaseSigning) {
+                storeFile = file(releaseStoreFilePath!!)
+                storePassword = resolveSigningProp("RELEASE_STORE_PASSWORD") ?: ""
+                keyAlias = resolveSigningProp("RELEASE_KEY_ALIAS") ?: ""
+                keyPassword = resolveSigningProp("RELEASE_KEY_PASSWORD") ?: ""
+            } else if (allowDebugReleaseSigning) {
                 val debugKeystore = getByName("debug")
                 storeFile = debugKeystore.storeFile
                 storePassword = debugKeystore.storePassword
@@ -45,7 +61,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("release")
+            if (hasReleaseSigning || allowDebugReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -54,6 +72,15 @@ android {
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.all { test ->
+            if (project.findProperty("offlineTests")?.toString()?.toBoolean() == true) {
+                test.exclude("**/YouTubeExtractorServiceTest.class")
+            }
+            test.systemProperty("liveSoundCloudAudit", System.getProperty("liveSoundCloudAudit") ?: "false")
+            test.testLogging {
+                showStandardStreams = true
+            }
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -86,6 +113,7 @@ android {
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
@@ -126,8 +154,21 @@ dependencies {
     implementation(libs.androidx.security.crypto)
 
     // Unit Testing
-    testImplementation("junit:junit:4.13.2")
+    testImplementation(libs.junit)
+    testImplementation(libs.sqlite.jdbc)
+    testImplementation(libs.okhttp.mockwebserver)
 
     // NewPipeExtractor for direct client-side YouTube stream resolution
-    implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.5")
+    implementation(libs.newpipe.extractor)
+}
+
+gradle.taskGraph.whenReady {
+    val wantsReleasePackage = allTasks.any { task ->
+        task.project == project && task.name in setOf("assembleRelease", "bundleRelease", "packageRelease")
+    }
+    val storePath = System.getenv("RELEASE_STORE_FILE") ?: (project.findProperty("RELEASE_STORE_FILE") as? String)
+    val configured = !storePath.isNullOrBlank() && file(storePath).exists()
+    if (wantsReleasePackage && !configured && !project.hasProperty("allowDebugReleaseSigning")) {
+        throw GradleException("Release keystore is not configured. Set RELEASE_STORE_FILE, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD.")
+    }
 }

@@ -59,7 +59,8 @@ class LocalAudioScanner(private val context: Context) {
             MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DATA,
             MediaStore.Audio.Media.DISPLAY_NAME,
-            MediaStore.Audio.Media.SIZE
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DATE_MODIFIED
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projectionList.add(MediaStore.Audio.Media.IS_PENDING)
@@ -100,6 +101,7 @@ class LocalAudioScanner(private val context: Context) {
                 val dataColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
                 val nameColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
                 val sizeColumn = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                val dateModifiedColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
                 val seenExactCopies = HashSet<String>()
 
                 val artworkUriBase = Uri.parse("content://media/external/audio/albumart")
@@ -138,9 +140,10 @@ class LocalAudioScanner(private val context: Context) {
                     val duration = if (durationColumn != -1) cursor.getLong(durationColumn) else 0L
                     val albumId = if (albumIdColumn != -1) cursor.getLong(albumIdColumn) else -1L
                     val fileSize = if (sizeColumn != -1) cursor.getLong(sizeColumn) else -1L
+                    val dateModified = if (dateModifiedColumn != -1) cursor.getLong(dateModifiedColumn) else -1L
 
-                    val exactKey = buildExactLocalCopyKey(title, duration, fileSize)
-                    if (exactKey != null && !seenExactCopies.add(exactKey)) {
+                    val exactKey = buildExactLocalCopyKey(title, artist, duration, fileSize)
+                    if (exactKey != null && exactKey in seenExactCopies) {
                         continue
                     }
 
@@ -149,13 +152,18 @@ class LocalAudioScanner(private val context: Context) {
                         id
                     )
 
-                    val isReadable = try {
-                        context.contentResolver.openAssetFileDescriptor(contentUri, "r")?.use { it.length != 0L } ?: false
-                    } catch (_: Exception) {
-                        false
+                    val isReadable = checkReadableCached(id, fileSize, dateModified) {
+                        try {
+                            context.contentResolver.openAssetFileDescriptor(contentUri, "r")?.use { it.length != 0L } ?: false
+                        } catch (_: Exception) {
+                            false
+                        }
                     }
                     if (!isReadable) {
                         continue
+                    }
+                    if (exactKey != null) {
+                        seenExactCopies.add(exactKey)
                     }
 
                     // Fix #9: Scoped storage compliant album art fallback (supports both album art URI and direct contentUri for ID3 extractor)
@@ -228,10 +236,87 @@ class LocalAudioScanner(private val context: Context) {
                 (name.startsWith("call_") && name.contains("record"))
         }
 
-        internal fun buildExactLocalCopyKey(title: String, durationMs: Long, sizeBytes: Long): String? {
+        internal data class LocalAudioCandidate(
+            val id: Long,
+            val title: String,
+            val artist: String,
+            val durationMs: Long,
+            val fileSize: Long,
+            val dateModified: Long
+        )
+
+        private const val MAX_READABILITY_CACHE_SIZE = 4096
+        private val readabilityCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+        internal fun clearReadabilityCache() {
+            readabilityCache.clear()
+        }
+
+        internal fun checkReadableCached(
+            id: Long,
+            fileSize: Long,
+            dateModified: Long,
+            probe: () -> Boolean
+        ): Boolean {
+            if (fileSize <= 0L || dateModified <= 0L) {
+                return probe()
+            }
+            val key = "$id|$fileSize|$dateModified"
+            readabilityCache[key]?.let { return it }
+            val result = probe()
+            if (readabilityCache.size >= MAX_READABILITY_CACHE_SIZE) {
+                readabilityCache.clear()
+            }
+            readabilityCache[key] = result
+            return result
+        }
+
+        internal fun filterAndDeduplicateCandidates(
+            candidates: List<LocalAudioCandidate>,
+            probeReadable: (LocalAudioCandidate) -> Boolean
+        ): List<LocalAudioCandidate> {
+            val seenExactCopies = HashSet<String>()
+            val result = mutableListOf<LocalAudioCandidate>()
+            for (candidate in candidates) {
+                val exactKey = buildExactLocalCopyKey(
+                    candidate.title,
+                    candidate.artist,
+                    candidate.durationMs,
+                    candidate.fileSize
+                )
+                if (exactKey != null && exactKey in seenExactCopies) {
+                    continue
+                }
+                val isReadable = checkReadableCached(
+                    candidate.id,
+                    candidate.fileSize,
+                    candidate.dateModified
+                ) { probeReadable(candidate) }
+                if (!isReadable) {
+                    continue
+                }
+                if (exactKey != null) {
+                    seenExactCopies.add(exactKey)
+                }
+                result.add(candidate)
+            }
+            return result
+        }
+
+        internal fun buildExactLocalCopyKey(
+            title: String,
+            artist: String,
+            durationMs: Long,
+            sizeBytes: Long
+        ): String? {
             val normalizedTitle = title.trim().lowercase()
             if (normalizedTitle.isBlank() || durationMs <= 0L || sizeBytes <= 0L) return null
-            return "$normalizedTitle|$durationMs|$sizeBytes"
+            val rawArtist = artist.trim().lowercase()
+            val normalizedArtist = if (rawArtist.isBlank() || rawArtist == "<unknown>") "unknown" else rawArtist
+            return "$normalizedTitle|$normalizedArtist|$durationMs|$sizeBytes"
         }
+
+        internal fun buildExactLocalCopyKey(title: String, durationMs: Long, sizeBytes: Long): String? =
+            buildExactLocalCopyKey(title, "unknown", durationMs, sizeBytes)
     }
 }

@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.musicplayer.android.core.online.YouTubeExtractorService
 
 /**
  * Concrete implementation of PlayerController connecting to MusicPlayerService via MediaController.
@@ -97,24 +98,18 @@ class PlayerControllerImpl(
             }
             return
         }
-        val previous = currentQueue
-        val restored = ArrayList<AudioTrack>(count)
+        val activeIndex = controller.currentMediaItemIndex
+        val items = ArrayList<AudioTrack>(count)
         for (i in 0 until count) {
             val item = controller.getMediaItemAt(i)
-            val dur = if (i == controller.currentMediaItemIndex) {
+            val dur = if (i == activeIndex) {
                 controller.duration.coerceAtLeast(0L)
             } else {
                 0L
             }
-            val existing = previous.find { areTrackIdsEqual(it.id, item.mediaId) }
-            restored.add(
-                if (existing != null) {
-                    if (dur > 0L && existing.durationMs <= 0L) existing.copy(durationMs = dur) else existing
-                } else {
-                    AudioTrack.fromMediaItem(item, dur)
-                }
-            )
+            items.add(AudioTrack.fromMediaItem(item, dur))
         }
+        val restored = mergeRestoredQueue(currentQueue, items)
         currentQueue = restored
         lastLoadedToControllerQueue = restored
     }
@@ -278,13 +273,28 @@ class PlayerControllerImpl(
                 pendingNetworkRecovery = false
 
                 // SoundCloud tracks may fail HLS first (e.g. encrypted SAMPLE-AES) and seamlessly
-                // switch to YouTube in MusicPlayerService. Defer UI error & 24h ban briefly so
-                // successful fallback never flashes an error or hides a playable track.
+                // switch to YouTube in MusicPlayerService. Wait for any in-flight fallback before
+                // surfacing an error, marking unplayable, or skipping to the next track.
                 val isSoundCloudTrack = failingTrack?.id?.startsWith("soundcloud_") == true
                 if (isSoundCloudTrack) {
                     deferredErrorJob?.cancel()
                     deferredErrorJob = scope.launch {
-                        delay(3500L)
+                        var waitedMs = 0L
+                        val minWaitMs = 3_500L
+                        val maxWaitMs = 15_000L
+                        while (waitedMs < minWaitMs ||
+                            (waitedMs < maxWaitMs && MusicPlayerService.isFallbackInFlightFor(failingTrack?.id))
+                        ) {
+                            delay(250L)
+                            waitedMs += 250L
+                            val activeController = mediaController ?: return@launch
+                            if (activeController.isPlaying ||
+                                activeController.playbackState == Player.STATE_BUFFERING ||
+                                activeController.playbackState == Player.STATE_READY
+                            ) {
+                                return@launch
+                            }
+                        }
                         val activeController = mediaController ?: return@launch
                         if (activeController.isPlaying ||
                             activeController.playbackState == Player.STATE_BUFFERING ||
@@ -297,9 +307,7 @@ class PlayerControllerImpl(
                             isBuffering = false,
                             isPlaying = false
                         )
-                        val isNetworkError = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
-                        if (!isNetworkError && !isExpiredStreamPlaybackError(error) && failingTrack != null && !failingTrack.isLiveStream) {
+                        if (!isTransientPlaybackError(error) && failingTrack != null && !failingTrack.isLiveStream) {
                             UnplayableTrackRegistry.markUnplayable(failingTrack.id, context)
                         }
                         scheduleAutoSkip(error)
@@ -313,9 +321,7 @@ class PlayerControllerImpl(
                     isPlaying = false
                 )
 
-                val isNetworkError = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
-                if (!isNetworkError && !isExpiredStreamPlaybackError(error)) {
+                if (!isTransientPlaybackError(error)) {
                     if (failingTrack != null && !failingTrack.isLiveStream) {
                         UnplayableTrackRegistry.markUnplayable(failingTrack.id, context)
                     }
@@ -460,6 +466,8 @@ class PlayerControllerImpl(
         fadeJob?.cancel()
         retryJob?.cancel()
         retryJob = null
+        deferredErrorJob?.cancel()
+        deferredErrorJob = null
         consecutiveErrors = 0
         pendingNetworkRecovery = false
         _playbackState.value = _playbackState.value.copy(isPlaying = false)
@@ -473,6 +481,8 @@ class PlayerControllerImpl(
         pendingNetworkRecovery = false
         retryJob?.cancel()
         retryJob = null
+        deferredErrorJob?.cancel()
+        deferredErrorJob = null
         val controller = mediaController ?: return
         if (controller.mediaItemCount > 0) {
             if (controller.hasNextMediaItem()) {
@@ -491,6 +501,8 @@ class PlayerControllerImpl(
         pendingNetworkRecovery = false
         retryJob?.cancel()
         retryJob = null
+        deferredErrorJob?.cancel()
+        deferredErrorJob = null
         val controller = mediaController ?: return
         if (controller.mediaItemCount > 0) {
             controller.seekToPreviousMediaItem()
@@ -514,6 +526,8 @@ class PlayerControllerImpl(
         currentQueue = tracks
         retryJob?.cancel()
         retryJob = null
+        deferredErrorJob?.cancel()
+        deferredErrorJob = null
         consecutiveErrors = 0
         pendingNetworkRecovery = false
         _playbackState.value = _playbackState.value.copy(errorMessage = null)
@@ -581,6 +595,8 @@ class PlayerControllerImpl(
 
     override fun playTrack(track: AudioTrack, startPositionMs: Long) {
         _playbackState.value = _playbackState.value.copy(errorMessage = null)
+        deferredErrorJob?.cancel()
+        deferredErrorJob = null
         consecutiveErrors = 0
         pendingNetworkRecovery = false
         if (startPositionMs > 0L) {
@@ -671,6 +687,8 @@ class PlayerControllerImpl(
             pendingNetworkRecovery = false
             retryJob?.cancel()
             retryJob = null
+            deferredErrorJob?.cancel()
+            deferredErrorJob = null
             if (controller.currentMediaItemIndex != index) {
                 controller.seekToDefaultPosition(index)
             }
@@ -752,6 +770,8 @@ class PlayerControllerImpl(
         fadeJob?.cancel()
         retryJob?.cancel()
         retryJob = null
+        deferredErrorJob?.cancel()
+        deferredErrorJob = null
         connectRetryJob?.cancel()
         connectRetryJob = null
         stopProgressTracker()
@@ -761,5 +781,68 @@ class PlayerControllerImpl(
         pendingQueue = null
         pendingSeekPositionMs = null
         lastLoadedToControllerQueue = emptyList()
+    }
+
+    companion object {
+        private val KNOWN_ID_PREFIXES = listOf(
+            "youtube_", "jamendo_", "audius_", "soundcloud_", "radio_", "local_"
+        )
+
+        internal fun isTransientPlaybackError(error: PlaybackException): Boolean {
+            if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT ||
+                isExpiredStreamPlaybackError(error)
+            ) {
+                return true
+            }
+            var cause: Throwable? = error
+            var depth = 0
+            while (cause != null && depth < 12) {
+                if (cause is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                    val code = cause.responseCode
+                    if (code == 408 || code == 429 || code >= 500) {
+                        return true
+                    }
+                }
+                cause = cause.cause
+                depth++
+            }
+            return false
+        }
+
+        internal fun mergeRestoredQueue(
+            previous: List<AudioTrack>,
+            items: List<AudioTrack>
+        ): List<AudioTrack> {
+            if (previous.isEmpty() || items.isEmpty()) return items
+            val byExactId = HashMap<String, AudioTrack>(previous.size * 2)
+            val byRawIdUnprefixed = HashMap<String, AudioTrack>(previous.size * 2)
+            for (track in previous) {
+                byExactId.putIfAbsent(track.id, track)
+                val prefix = KNOWN_ID_PREFIXES.firstOrNull { track.id.startsWith(it) }
+                val raw = if (prefix != null) track.id.removePrefix(prefix) else track.id
+                if (raw.isNotEmpty()) {
+                    byRawIdUnprefixed.putIfAbsent(raw, track)
+                }
+            }
+            return items.map { item ->
+                val exact = byExactId[item.id]
+                val candidate = exact ?: run {
+                    val prefix = KNOWN_ID_PREFIXES.firstOrNull { item.id.startsWith(it) }
+                    val raw = if (prefix != null) item.id.removePrefix(prefix) else item.id
+                    byRawIdUnprefixed[raw]?.takeIf { areTrackIdsEqual(it.id, item.id) }
+                }
+                if (candidate != null) {
+                    if (item.durationMs > 0L && candidate.durationMs <= 0L) {
+                        candidate.copy(durationMs = item.durationMs)
+                    } else {
+                        candidate
+                    }
+                } else {
+                    item
+                }
+            }
+        }
     }
 }

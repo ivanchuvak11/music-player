@@ -21,6 +21,7 @@ public class YouTubeController : ControllerBase
     // GET /api/youtube/search?q=rock&limit=10
     [HttpGet("search")]
     [AllowAnonymous]
+    [EnableRateLimiting("search")]
     public async Task<IActionResult> Search(
         [FromQuery] string q,
         [FromQuery] int limit = 20,
@@ -42,6 +43,7 @@ public class YouTubeController : ControllerBase
     // GET /api/youtube/tracks/{id}
     [HttpGet("tracks/{id}")]
     [AllowAnonymous]
+    [EnableRateLimiting("search")]
     public async Task<IActionResult> GetTrack(
         string id,
         CancellationToken cancellationToken)
@@ -90,16 +92,10 @@ public class YouTubeController : ControllerBase
 
         if (!response.IsSuccessStatusCode)
         {
-            var statusCode = UpstreamStatusMapper.ToClientStatus(
-                response.StatusCode);
-            response.Dispose();
-
-            return StatusCode(
-                statusCode,
-                new
-                {
-                    message = "Unable to get YouTube stream."
-                });
+            return UpstreamStatusMapper.CreateErrorResult(
+                response,
+                Response,
+                "Unable to get YouTube stream.");
         }
 
         return new UpstreamStreamResult(response);

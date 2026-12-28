@@ -8,6 +8,7 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import com.musicplayer.android.core.download.TrackDownloadManager
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -47,6 +48,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import com.musicplayer.android.core.online.ExternalPlaylistService
+import com.musicplayer.android.core.online.YouTubeExtractorService
 
 /**
  * Checks whether a Media3 PlaybackException was caused by an expired CDN URL (HTTP 403/410).
@@ -69,6 +72,35 @@ internal fun isExpiredStreamPlaybackError(error: PlaybackException): Boolean {
 }
 
 /**
+ * Tracks whether playback was paused specifically by a Bluetooth disconnect event
+ * so reconnecting a headset never unexpectedly resumes music that the user paused manually.
+ */
+internal class BluetoothAutoResumeGuard {
+    @Volatile
+    private var pausedByBluetoothDisconnect: Boolean = false
+
+    fun onBluetoothDisconnected(wasPlaying: Boolean) {
+        if (wasPlaying) {
+            pausedByBluetoothDisconnect = true
+        }
+    }
+
+    fun onPlaybackStarted() {
+        pausedByBluetoothDisconnect = false
+    }
+
+    fun onManualPause() {
+        pausedByBluetoothDisconnect = false
+    }
+
+    fun consumeAutoResumeAllowed(btAutoResumeEnabled: Boolean): Boolean {
+        val allowed = btAutoResumeEnabled && pausedByBluetoothDisconnect
+        pausedByBluetoothDisconnect = false
+        return allowed
+    }
+}
+
+/**
  * Background MediaSessionService managing ExoPlayer lifecycle, caching, audio focus, WakeLock,
  * widget cold-start playback, and system audio session.
  */
@@ -80,13 +112,101 @@ class MusicPlayerService : MediaSessionService() {
         const val ACTION_WIDGET_PREV = "com.musicplayer.personal.service.WIDGET_PREV"
         const val ACTION_WIDGET_SHUFFLE = "com.musicplayer.personal.service.WIDGET_SHUFFLE"
         const val ACTION_WIDGET_REPEAT = "com.musicplayer.personal.service.WIDGET_REPEAT"
+        internal const val EXTRA_INTERNAL_TOKEN = "com.musicplayer.personal.extra.INTERNAL_TOKEN"
+        internal val internalActionToken: String = java.util.UUID.randomUUID().toString()
         private const val WIDGET_BOOTSTRAP_CHANNEL_ID = "music_widget_control"
         private const val WIDGET_BOOTSTRAP_NOTIF_ID = 4099
+        private const val STREAM_PROBE_CACHE_TTL_MS = 20_000L
         @Volatile var activeInstance: MusicPlayerService? = null
         @Volatile var isUiAutoplayObserverActive: Boolean = false
+
+        private val inFlightFallbackIds = ConcurrentHashMap.newKeySet<String>()
+        private val streamProbeCache = ConcurrentHashMap<String, Pair<StreamProbeResult, Long>>()
+
+        internal class HlsUpgradeRequiredException(val streamUrl: String) :
+            java.io.IOException("HLS stream detected; upgrade MediaSource required")
+
+        internal fun isAuthorizedWidgetIntent(intent: Intent?): Boolean {
+            return intent?.getStringExtra(EXTRA_INTERNAL_TOKEN) == internalActionToken
+        }
+
+        internal fun getCachedProbeResult(
+            url: String,
+            nowMs: Long = System.currentTimeMillis()
+        ): StreamProbeResult? {
+            val entry = streamProbeCache[url] ?: return null
+            return if (nowMs - entry.second in 0L until STREAM_PROBE_CACHE_TTL_MS) {
+                entry.first
+            } else {
+                streamProbeCache.remove(url, entry)
+                null
+            }
+        }
+
+        internal fun putCachedProbeResultForTesting(
+            url: String,
+            result: StreamProbeResult,
+            cachedAtMs: Long = System.currentTimeMillis()
+        ) {
+            streamProbeCache[url] = result to cachedAtMs
+        }
+
+        internal fun clearProbeCacheForTesting() {
+            streamProbeCache.clear()
+        }
+
+        fun isFallbackInFlightFor(mediaId: String?): Boolean =
+            !mediaId.isNullOrBlank() && mediaId in inFlightFallbackIds
+
+        internal enum class StreamProbeResult {
+            PLAYABLE_PROGRESSIVE,
+            PLAYABLE_HLS,
+            UNPLAYABLE
+        }
+
+        internal fun classifyStreamResponse(
+            statusCode: Int,
+            contentType: String?,
+            headBytes: ByteArray
+        ): StreamProbeResult {
+            if (statusCode !in 200..399) return StreamProbeResult.UNPLAYABLE
+            if (headBytes.isEmpty()) return StreamProbeResult.UNPLAYABLE
+            val ct = contentType.orEmpty().lowercase()
+            if (ct.contains("text/html") || ct.contains("application/json")) {
+                return StreamProbeResult.UNPLAYABLE
+            }
+            val headText = String(headBytes, Charsets.UTF_8)
+            val trimmedHead = headText.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+            if (ct.contains("mpegurl") || trimmedHead.startsWith("#EXTM3U", ignoreCase = true)) {
+                return if (HlsManifestValidator.hasUnsupportedEncryption(headText)) {
+                    StreamProbeResult.UNPLAYABLE
+                } else {
+                    StreamProbeResult.PLAYABLE_HLS
+                }
+            }
+            return StreamProbeResult.PLAYABLE_PROGRESSIVE
+        }
+
+        internal fun sanitizeUrlForLog(url: String?): String {
+            if (url.isNullOrBlank()) return "<empty>"
+            return try {
+                val parsed = java.net.URI(url)
+                val scheme = parsed.scheme
+                val host = parsed.host
+                if (scheme.isNullOrBlank() || host.isNullOrBlank()) {
+                    url.substringBefore('?').substringBefore('#').take(120)
+                } else {
+                    val path = parsed.rawPath.orEmpty()
+                    "$scheme://$host$path"
+                }
+            } catch (_: Exception) {
+                url.substringBefore('?').substringBefore('#').take(120)
+            }
+        }
     }
 
     private var btReceiver: android.content.BroadcastReceiver? = null
+    private val btResumeGuard = BluetoothAutoResumeGuard()
     private var widgetProgressJob: Job? = null
     private var widgetSyncJob: Job? = null
     private var bootstrapClearJob: Job? = null
@@ -95,6 +215,7 @@ class MusicPlayerService : MediaSessionService() {
     private val mediaMetadataIndex = ConcurrentHashMap<String, Pair<String, String>>()
 
     fun pauseFromSleepTimer() {
+        btResumeGuard.onManualPause()
         serviceScope.launch(Dispatchers.Main) {
             mediaSession?.player?.pause()
         }
@@ -172,7 +293,7 @@ class MusicPlayerService : MediaSessionService() {
                 val videoId = YouTubeExtractorService.extractVideoIdFromUri(uri)
                     ?: rawKey?.takeIf {
                         it.startsWith("youtube_") && (
-                            uriStrForYt.contains("googlevideo.com", ignoreCase = true) ||
+                            HlsManifestValidator.isDirectGoogleVideoUrl(uriStrForYt) ||
                             uriStrForYt.isBlank() ||
                             uriStrForYt.startsWith("youtube://", ignoreCase = true)
                         )
@@ -203,9 +324,17 @@ class MusicPlayerService : MediaSessionService() {
                     uriStr.contains("/api/") ||
                     rawKey?.startsWith("soundcloud_") == true
                 if (isProxyStream) {
-                    val isPlayable = if (uriStr.startsWith("soundcloud://")) false else isStreamUriPlayable(uriStr)
+                    val probeResult = if (uriStr.startsWith("soundcloud://")) {
+                        StreamProbeResult.UNPLAYABLE
+                    } else {
+                        probeStreamUri(uriStr)
+                    }
+                    if (probeResult == StreamProbeResult.PLAYABLE_HLS && uriStr.contains("/api/soundcloud/", ignoreCase = true)) {
+                        throw HlsUpgradeRequiredException(uriStr)
+                    }
+                    val isPlayable = probeResult == StreamProbeResult.PLAYABLE_PROGRESSIVE
                     if (!isPlayable) {
-                        Log.w("MusicPlayerService", "Stream proxy unreachable: $uriStr. Attempting YouTube fallback...")
+                        Log.w("MusicPlayerService", "Stream proxy unreachable: ${sanitizeUrlForLog(uriStr)}. Attempting YouTube fallback...")
                         val cleanKey = rawKey ?: ""
                         val db = try { AppDatabase.getDatabase(this@MusicPlayerService) } catch (e: Exception) { null }
                         val cachedEntity = if (cleanKey.isNotBlank()) db?.cachedTrackDao()?.getTrackByIdDirect(cleanKey) else null
@@ -220,7 +349,7 @@ class MusicPlayerService : MediaSessionService() {
                             for (candidate in searchResults) {
                                 val ytStreamUrl = YouTubeExtractorService.resolveAudioStreamUrlSync(candidate.externalId)
                                 if (!ytStreamUrl.isNullOrBlank()) {
-                                    Log.i("MusicPlayerService", "Resolved fallback stream for '$title': $ytStreamUrl")
+                                    Log.i("MusicPlayerService", "Resolved fallback stream for '$title': ${sanitizeUrlForLog(ytStreamUrl)}")
                                     return@Resolver dataSpec.buildUpon()
                                         .setUri(Uri.parse(ytStreamUrl))
                                         .setKey("youtube_${candidate.externalId}")
@@ -262,20 +391,40 @@ class MusicPlayerService : MediaSessionService() {
             }
 
             override fun createMediaSource(mediaItem: MediaItem): MediaSource {
-                val uriStr = mediaItem.localConfiguration?.uri?.toString().orEmpty()
-                val isSoundCloudId = mediaItem.mediaId.startsWith("soundcloud_")
-                val isBackendSoundCloudStream = uriStr.contains("/api/soundcloud/", ignoreCase = true)
-                if (isSoundCloudId && isBackendSoundCloudStream && !uriStr.startsWith("file://")) {
-                    val safeFileName = mediaItem.mediaId.replace(Regex("[^a-zA-Z0-9_-]"), "_") + ".mp3"
-                    val offlineFile = File(TrackDownloadManager.getOfflineTracksDirectory(this@MusicPlayerService), safeFileName)
-                    if (offlineFile.exists() && offlineFile.length() >= 51_200L) {
-                        val offlineItem = mediaItem.buildUpon().setUri(Uri.fromFile(offlineFile)).build()
+                var effectiveItem = mediaItem
+                val uriStr = effectiveItem.localConfiguration?.uri?.toString().orEmpty()
+                val isSoundCloudId = effectiveItem.mediaId.startsWith("soundcloud_")
+                if (isSoundCloudId && !uriStr.startsWith("file://") && !uriStr.startsWith("content://")) {
+                    val safeBase = effectiveItem.mediaId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                    val offlineDir = TrackDownloadManager.getOfflineTracksDirectory(this@MusicPlayerService)
+                    val offlineFile = listOf(".mp3", ".m4a", ".webm", ".ogg", ".flac", ".wav")
+                        .map { File(offlineDir, "$safeBase$it") }
+                        .firstOrNull { it.exists() && it.length() >= 51_200L }
+                    if (offlineFile != null) {
+                        val offlineItem = effectiveItem.buildUpon()
+                            .setUri(Uri.fromFile(offlineFile))
+                            .setMimeType(null)
+                            .build()
                         return progressiveMediaSourceFactory.createMediaSource(offlineItem)
                     }
-                    // Play unencrypted SoundCloud HLS (.m3u8 + fMP4 segments) natively via HlsMediaSource
-                    return hlsMediaSourceFactory.createMediaSource(mediaItem)
+                    if (!isResolvedSoundCloudUri(uriStr)) {
+                        SoundCloudExtractorService.getCachedStream(effectiveItem.mediaId)?.let { cached ->
+                            effectiveItem = applyResolvedSoundCloudStream(effectiveItem, cached)
+                        }
+                    }
                 }
-                return progressiveMediaSourceFactory.createMediaSource(mediaItem)
+                val effectiveUri = effectiveItem.localConfiguration?.uri?.toString().orEmpty()
+                val effectiveMime = effectiveItem.localConfiguration?.mimeType
+                if (effectiveMime == androidx.media3.common.MimeTypes.APPLICATION_M3U8 || HlsManifestValidator.isHlsUrl(effectiveUri)) {
+                    return hlsMediaSourceFactory.createMediaSource(effectiveItem)
+                }
+                // Never perform synchronous HTTP I/O on Main Thread inside createMediaSource.
+                // Use cached probe result if already known; otherwise start with progressive and
+                // upgrade to HlsMediaSource from the IO resolver thread if an #EXTM3U manifest is returned.
+                return when (getCachedProbeResult(effectiveUri)) {
+                    StreamProbeResult.PLAYABLE_HLS -> hlsMediaSourceFactory.createMediaSource(effectiveItem)
+                    else -> progressiveMediaSourceFactory.createMediaSource(effectiveItem)
+                }
             }
         }
 
@@ -316,6 +465,7 @@ class MusicPlayerService : MediaSessionService() {
         player.repeatMode = mapAppRepeatToPlayer(sessionManager.getRepeatMode())
 
         var recoveredExpiredMediaId: String? = null
+        var upgradedHlsMediaId: String? = null
         player.addListener(object : Player.Listener {
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 indexPlayerMediaItems(player)
@@ -323,12 +473,21 @@ class MusicPlayerService : MediaSessionService() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
+                    btResumeGuard.onPlaybackStarted()
                     scheduleClearBootstrapForeground()
                     startWidgetProgressLoop(player)
                 } else {
                     stopWidgetProgressLoop()
                 }
                 syncWidgetFromPlayer(player)
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                    btResumeGuard.onManualPause()
+                } else if (playWhenReady) {
+                    btResumeGuard.onPlaybackStarted()
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -370,9 +529,44 @@ class MusicPlayerService : MediaSessionService() {
                 if (mediaItem?.mediaId != recoveredExpiredMediaId) {
                     recoveredExpiredMediaId = null
                 }
+                if (mediaItem?.mediaId != upgradedHlsMediaId) {
+                    upgradedHlsMediaId = null
+                }
                 val activeId = mediaItem?.mediaId
                 if (activeId != null) {
                     attemptedSoundCloudFallbackIds.retainAll(setOf(activeId))
+                }
+                // Prefetch next 3 upcoming SoundCloud items in queue
+                val curIdx = player.currentMediaItemIndex
+                if (curIdx >= 0 && curIdx < player.mediaItemCount - 1) {
+                    val upcoming = mutableListOf<MediaItem>()
+                    for (i in (curIdx + 1) until minOf(player.mediaItemCount, curIdx + 4)) {
+                        upcoming.add(player.getMediaItemAt(i))
+                    }
+                    SoundCloudExtractorService.prefetchMediaItems(upcoming)
+                }
+                // If transitioned onto an unresolved SoundCloud item, resolve it on IO and replace seamlessly
+                if (mediaItem != null && mediaItem.mediaId.startsWith("soundcloud_")) {
+                    val uriStr = mediaItem.localConfiguration?.uri?.toString().orEmpty()
+                    if (!isResolvedSoundCloudUri(uriStr) && !uriStr.startsWith("file://") && !uriStr.startsWith("content://")) {
+                        val expectedIndex = curIdx
+                        serviceScope.launch(Dispatchers.IO) {
+                            val resolved = resolveSoundCloudMediaItemSync(mediaItem)
+                            withContext(Dispatchers.Main) {
+                                if (resolved !== mediaItem &&
+                                    player.currentMediaItemIndex == expectedIndex &&
+                                    player.currentMediaItem?.mediaId == mediaItem.mediaId
+                                ) {
+                                    val shouldPlay = player.playWhenReady
+                                    val pos = player.currentPosition.coerceAtLeast(0L)
+                                    player.replaceMediaItem(expectedIndex, resolved)
+                                    player.seekTo(expectedIndex, pos)
+                                    player.prepare()
+                                    if (shouldPlay) player.play()
+                                }
+                            }
+                        }
+                    }
                 }
                 syncWidgetFromPlayer(player)
             }
@@ -398,7 +592,7 @@ class MusicPlayerService : MediaSessionService() {
                 if (!currentItem.mediaId.startsWith("soundcloud_") ||
                     uriStr.startsWith("file://") ||
                     uriStr.startsWith("content://") ||
-                    uriStr.contains("googlevideo.com", ignoreCase = true) ||
+                    HlsManifestValidator.isDirectGoogleVideoUrl(uriStr) ||
                     !attemptedSoundCloudFallbackIds.add(currentItem.mediaId)
                 ) {
                     return false
@@ -410,40 +604,47 @@ class MusicPlayerService : MediaSessionService() {
                 val title = currentItem.mediaMetadata.title?.toString().orEmpty()
                 val artist = currentItem.mediaMetadata.artist?.toString().orEmpty()
 
+                inFlightFallbackIds.add(mediaId)
                 Log.w("MusicPlayerService", "SoundCloud stream fallback ($reason) for $mediaId; trying YouTube for '$artist - $title'")
                 serviceScope.launch(Dispatchers.IO) {
-                    AudioCacheManager.evictKey(this@MusicPlayerService, currentItem.mediaId)
-                    var resolvedYtUrl: String? = null
-                    var resolvedYtId: String? = null
-                    if (title.isNotBlank()) {
-                        val candidates = YouTubeExtractorService.searchForFallback(title, artist, limit = 5)
-                        for (cand in candidates) {
-                            val ytUrl = YouTubeExtractorService.resolveAudioStreamUrlSync(cand.externalId)
-                            if (!ytUrl.isNullOrBlank()) {
-                                resolvedYtUrl = ytUrl
-                                resolvedYtId = cand.externalId
-                                break
+                    try {
+                        AudioCacheManager.evictKey(this@MusicPlayerService, currentItem.mediaId)
+                        var resolvedYtUrl: String? = null
+                        var resolvedYtId: String? = null
+                        if (title.isNotBlank()) {
+                            val candidates = YouTubeExtractorService.searchForFallback(title, artist, limit = 5)
+                            for (cand in candidates) {
+                                val ytUrl = YouTubeExtractorService.resolveAudioStreamUrlSync(cand.externalId)
+                                if (!ytUrl.isNullOrBlank()) {
+                                    resolvedYtUrl = ytUrl
+                                    resolvedYtId = cand.externalId
+                                    break
+                                }
                             }
                         }
-                    }
-                    withContext(Dispatchers.Main) {
-                        if (resolvedYtUrl != null && resolvedYtId != null &&
-                            activePlayer.currentMediaItemIndex == index &&
-                            activePlayer.currentMediaItem?.mediaId == currentItem.mediaId
-                        ) {
-                            val replacement = currentItem.buildUpon()
-                                .setUri(Uri.parse(resolvedYtUrl))
-                                .setCustomCacheKey("youtube_$resolvedYtId")
-                                .build()
-                            activePlayer.replaceMediaItem(index, replacement)
-                            activePlayer.seekTo(index, resumePos)
-                            activePlayer.prepare()
-                            if (shouldPlay) {
-                                activePlayer.play()
+                        withContext(Dispatchers.Main) {
+                            if (resolvedYtUrl != null && resolvedYtId != null &&
+                                activePlayer.currentMediaItemIndex == index &&
+                                activePlayer.currentMediaItem?.mediaId == currentItem.mediaId
+                            ) {
+                                // Clear any stale HLS MIME type when switching to a progressive YouTube stream
+                                val replacement = currentItem.buildUpon()
+                                    .setUri(Uri.parse(resolvedYtUrl))
+                                    .setMimeType(null)
+                                    .setCustomCacheKey("youtube_$resolvedYtId")
+                                    .build()
+                                activePlayer.replaceMediaItem(index, replacement)
+                                activePlayer.seekTo(index, resumePos)
+                                activePlayer.prepare()
+                                if (shouldPlay) {
+                                    activePlayer.play()
+                                }
+                            } else {
+                                clearBootstrapForeground(stopForegroundIfNotPlaying = true)
                             }
-                        } else {
-                            clearBootstrapForeground(stopForegroundIfNotPlaying = true)
                         }
+                    } finally {
+                        inFlightFallbackIds.remove(mediaId)
                     }
                 }
                 return true
@@ -457,43 +658,75 @@ class MusicPlayerService : MediaSessionService() {
                 val uriStr = currentItem.localConfiguration?.uri?.toString().orEmpty()
                 val mediaId = currentItem.mediaId.ifBlank { uriStr }
 
-                // Seamless SoundCloud -> YouTube fallback when native HLS fails
-                // (e.g. encrypted SAMPLE-AES / FairPlay DRM, 404/block, or manifest parse failure).
+                // Upgrade backend SoundCloud stream to HlsMediaSource when background IO resolver detects #EXTM3U
+                val currentMime = currentItem.localConfiguration?.mimeType
+                var hasHlsUpgradeCause = false
+                var causeWalk: Throwable? = error
+                var walkDepth = 0
+                while (causeWalk != null && walkDepth < 12) {
+                    if (causeWalk is HlsUpgradeRequiredException) {
+                        hasHlsUpgradeCause = true
+                        break
+                    }
+                    causeWalk = causeWalk.cause
+                    walkDepth++
+                }
+                if (currentMime != androidx.media3.common.MimeTypes.APPLICATION_M3U8 &&
+                    uriStr.contains("/api/soundcloud/", ignoreCase = true) &&
+                    mediaId != upgradedHlsMediaId &&
+                    (hasHlsUpgradeCause || getCachedProbeResult(uriStr) == StreamProbeResult.PLAYABLE_HLS)
+                ) {
+                    upgradedHlsMediaId = mediaId
+                    val resumePos = player.currentPosition.coerceAtLeast(0L)
+                    val shouldPlay = player.playWhenReady
+                    val index = player.currentMediaItemIndex.coerceAtLeast(0)
+                    val hlsItem = currentItem.buildUpon()
+                        .setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                        .build()
+                    player.replaceMediaItem(index, hlsItem)
+                    player.seekTo(index, resumePos)
+                    player.prepare()
+                    if (shouldPlay) {
+                        player.play()
+                    }
+                    return
+                }
+
+                // Refresh expired URLs ONCE before falling back to another source (including SoundCloud)
+                if (isExpiredStreamPlaybackError(error) &&
+                    !uriStr.startsWith("content://") &&
+                    !uriStr.startsWith("file://") &&
+                    mediaId != recoveredExpiredMediaId
+                ) {
+                    recoveredExpiredMediaId = mediaId
+                    val resumePos = player.currentPosition.coerceAtLeast(0L)
+                    val shouldPlay = player.playWhenReady
+                    val index = player.currentMediaItemIndex.coerceAtLeast(0)
+
+                    YouTubeExtractorService.invalidateCachedStreamUrl(mediaId)
+                    YouTubeExtractorService.extractVideoIdFromUri(Uri.parse(uriStr))?.let {
+                        YouTubeExtractorService.invalidateCachedStreamUrl(it)
+                    }
+                    ExternalPlaylistService.invalidateSoundCloudStreamCache(uriStr)
+                    streamProbeCache.remove(uriStr)
+                    AudioCacheManager.evictKey(this@MusicPlayerService, mediaId)
+
+                    Log.w("MusicPlayerService", "Expired stream (${error.errorCode}) for $mediaId; refreshing URL at ${resumePos}ms")
+                    player.seekTo(index, resumePos)
+                    player.prepare()
+                    if (shouldPlay) {
+                        player.play()
+                    }
+                    return
+                }
+
+                // Seamless SoundCloud -> YouTube fallback when native HLS/progressive fails
+                // (e.g. encrypted SAMPLE-AES / FairPlay DRM, 404/block, manifest parse failure, or repeat expiry).
                 if (triggerSoundCloudYoutubeFallback(player, currentItem, "error_${error.errorCode}")) {
                     return
                 }
 
-                if (!isExpiredStreamPlaybackError(error)) {
-                    clearBootstrapForeground(stopForegroundIfNotPlaying = true)
-                    return
-                }
-                if (uriStr.startsWith("content://") || uriStr.startsWith("file://")) {
-                    clearBootstrapForeground(stopForegroundIfNotPlaying = true)
-                    return
-                }
-
-                if (mediaId == recoveredExpiredMediaId) {
-                    clearBootstrapForeground(stopForegroundIfNotPlaying = true)
-                    return
-                }
-
-                recoveredExpiredMediaId = mediaId
-                val resumePos = player.currentPosition.coerceAtLeast(0L)
-                val shouldPlay = player.playWhenReady
-                val index = player.currentMediaItemIndex.coerceAtLeast(0)
-
-                YouTubeExtractorService.invalidateCachedStreamUrl(mediaId)
-                YouTubeExtractorService.extractVideoIdFromUri(Uri.parse(uriStr))?.let {
-                    YouTubeExtractorService.invalidateCachedStreamUrl(it)
-                }
-                ExternalPlaylistService.invalidateSoundCloudStreamCache(uriStr)
-
-                Log.w("MusicPlayerService", "Expired stream (${error.errorCode}) for $mediaId; refreshing URL at ${resumePos}ms")
-                player.seekTo(index, resumePos)
-                player.prepare()
-                if (shouldPlay) {
-                    player.play()
-                }
+                clearBootstrapForeground(stopForegroundIfNotPlaying = true)
             }
         })
 
@@ -529,12 +762,11 @@ class MusicPlayerService : MediaSessionService() {
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo
             ): MediaSession.ConnectionResult {
-                val callerPackage = controller.packageName
-                val isTrusted = callerPackage == packageName ||
-                    callerPackage == "com.android.systemui" ||
-                    callerPackage == "com.google.android.projection.gearhead" || // Android Auto
-                    callerPackage.startsWith("com.android.bluetooth") ||
-                    session.isMediaNotificationController(controller)
+                val isTrusted = controller.uid == android.os.Process.myUid() ||
+                    session.isMediaNotificationController(controller) ||
+                    session.isAutoCompanionController(controller) ||
+                    session.isAutomotiveController(controller) ||
+                    isVerifiedSystemMediaController(controller.uid, controller.packageName)
 
                 return if (isTrusted) {
                     val availableSessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
@@ -544,24 +776,76 @@ class MusicPlayerService : MediaSessionService() {
                         .setAvailablePlayerCommands(availablePlayerCommands.build())
                         .build()
                 } else {
-                    val safePlayerCommands = Player.Commands.Builder()
-                        .addAll(
-                            Player.COMMAND_PLAY_PAUSE,
-                            Player.COMMAND_SEEK_TO_NEXT,
-                            Player.COMMAND_SEEK_TO_PREVIOUS,
-                            Player.COMMAND_SEEK_BACK,
-                            Player.COMMAND_SEEK_FORWARD,
-                            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
-                            Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
-                            Player.COMMAND_GET_TIMELINE
-                        )
-                        .build()
-
-                    MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                        .setAvailableSessionCommands(androidx.media3.session.SessionCommands.EMPTY)
-                        .setAvailablePlayerCommands(safePlayerCommands)
-                        .build()
+                    Log.w(
+                        "MusicPlayerService",
+                        "Rejected untrusted MediaSession controller uid=${controller.uid} pkg=${controller.packageName}"
+                    )
+                    MediaSession.ConnectionResult.reject()
                 }
+            }
+
+            override fun onAddMediaItems(
+                mediaSession: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                mediaItems: MutableList<MediaItem>
+            ): com.google.common.util.concurrent.ListenableFuture<MutableList<MediaItem>> {
+                val updated = mediaItems.map { item ->
+                    if (item.mediaId.startsWith("soundcloud_")) {
+                        val cached = SoundCloudExtractorService.getCachedStream(item.mediaId)
+                        if (cached != null && !isResolvedSoundCloudUri(item.localConfiguration?.uri?.toString().orEmpty())) {
+                            applyResolvedSoundCloudStream(item, cached)
+                        } else item
+                    } else item
+                }.toMutableList()
+                SoundCloudExtractorService.prefetchMediaItems(updated)
+                return com.google.common.util.concurrent.Futures.immediateFuture(updated)
+            }
+
+            override fun onSetMediaItems(
+                mediaSession: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                mediaItems: MutableList<MediaItem>,
+                startIndex: Int,
+                startPositionMs: Long
+            ): com.google.common.util.concurrent.ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                val safeIdx = if (startIndex in mediaItems.indices) startIndex else 0
+                val updated = mediaItems.map { item ->
+                    if (item.mediaId.startsWith("soundcloud_")) {
+                        val cached = SoundCloudExtractorService.getCachedStream(item.mediaId)
+                        if (cached != null && !isResolvedSoundCloudUri(item.localConfiguration?.uri?.toString().orEmpty())) {
+                            applyResolvedSoundCloudStream(item, cached)
+                        } else item
+                    } else item
+                }.toMutableList()
+
+                if (safeIdx + 1 < updated.size) {
+                    SoundCloudExtractorService.prefetchMediaItems(updated.subList(safeIdx + 1, updated.size))
+                }
+
+                val target = updated.getOrNull(safeIdx)
+                val targetUri = target?.localConfiguration?.uri?.toString().orEmpty()
+                if (target != null &&
+                    target.mediaId.startsWith("soundcloud_") &&
+                    !targetUri.startsWith("file://") &&
+                    !targetUri.startsWith("content://") &&
+                    !isResolvedSoundCloudUri(targetUri)
+                ) {
+                    val future = com.google.common.util.concurrent.SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                    serviceScope.launch(Dispatchers.IO) {
+                        try {
+                            val resolved = resolveSoundCloudMediaItemSync(target)
+                            updated[safeIdx] = resolved
+                        } catch (e: Exception) {
+                            Log.w("MusicPlayerService", "onSetMediaItems pre-resolve failed for ${target.mediaId}: ${e.message}")
+                        }
+                        future.set(MediaSession.MediaItemsWithStartPosition(updated, startIndex, startPositionMs))
+                    }
+                    return future
+                }
+
+                return com.google.common.util.concurrent.Futures.immediateFuture(
+                    MediaSession.MediaItemsWithStartPosition(updated, startIndex, startPositionMs)
+                )
             }
         }
 
@@ -592,14 +876,18 @@ class MusicPlayerService : MediaSessionService() {
                         if (isAudioDevice == false) return
                         if (isAudioDevice == null && AudioEffectsManager.isHeadphonesConnected(this@MusicPlayerService)) return
                         if (p.isPlaying) {
+                            btResumeGuard.onBluetoothDisconnected(wasPlaying = true)
                             p.pause()
                         }
                     }
                     android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED -> {
-                        if (!PlaybackSettingsStore.prefsState.btAutoResume) return
                         if (isAudioDevice == false) return
                         if (isAudioDevice == true || AudioEffectsManager.isHeadphonesConnected(this@MusicPlayerService)) {
-                            if (p.mediaItemCount > 0 && !p.isPlaying && p.playbackState == Player.STATE_READY) {
+                            if (p.mediaItemCount > 0 &&
+                                !p.isPlaying &&
+                                p.playbackState == Player.STATE_READY &&
+                                btResumeGuard.consumeAutoResumeAllowed(PlaybackSettingsStore.prefsState.btAutoResume)
+                            ) {
                                 p.play()
                             }
                         }
@@ -618,6 +906,34 @@ class MusicPlayerService : MediaSessionService() {
             androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
         )
         btReceiver = receiver
+    }
+
+    private fun isVerifiedSystemMediaController(uid: Int, packageName: String): Boolean {
+        if (uid <= 0 || packageName.isBlank()) return false
+        val isAllowedName = packageName == "com.android.systemui" ||
+            packageName == "com.google.android.projection.gearhead" ||
+            packageName == "com.android.bluetooth" ||
+            packageName.startsWith("com.android.bluetooth.")
+        if (!isAllowedName) return false
+
+        return try {
+            val packagesForUid = packageManager.getPackagesForUid(uid) ?: return false
+            if (!packagesForUid.contains(packageName)) return false
+            val appInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getApplicationInfo(
+                    packageName,
+                    android.content.pm.PackageManager.ApplicationInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getApplicationInfo(packageName, 0)
+            }
+            val systemMask = android.content.pm.ApplicationInfo.FLAG_SYSTEM or
+                android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+            (appInfo.flags and systemMask) != 0
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun mapAppRepeatToPlayer(appRepeat: Int): Int = when (appRepeat) {
@@ -917,6 +1233,7 @@ class MusicPlayerService : MediaSessionService() {
             when (action) {
                 ACTION_WIDGET_PLAY_PAUSE -> {
                     if (p.isPlaying) {
+                        btResumeGuard.onManualPause()
                         p.pause()
                         clearBootstrapForeground(stopForegroundIfNotPlaying = true)
                     } else {
@@ -933,7 +1250,8 @@ class MusicPlayerService : MediaSessionService() {
                             p.seekTo(0, 0L)
                             p.play()
                         }
-                        else -> extendQueueInService(p, advanceImmediately = true)
+                        sessionManager.getAutoplayEnabled() -> extendQueueInService(p, advanceImmediately = true)
+                        !p.isPlaying -> clearBootstrapForeground(stopForegroundIfNotPlaying = true)
                     }
                 }
                 ACTION_WIDGET_PREV -> {
@@ -1041,6 +1359,10 @@ class MusicPlayerService : MediaSessionService() {
             ACTION_WIDGET_PREV,
             ACTION_WIDGET_SHUFFLE,
             ACTION_WIDGET_REPEAT -> {
+                if (!isAuthorizedWidgetIntent(intent)) {
+                    Log.w("MusicPlayerService", "Rejected unauthorized service intent action=$act")
+                    return super.onStartCommand(intent, flags, startId)
+                }
                 ensureBootstrapForeground()
                 handleWidgetAction(act)
             }
@@ -1054,6 +1376,7 @@ class MusicPlayerService : MediaSessionService() {
 
     override fun onDestroy() {
         activeInstance = null
+        inFlightFallbackIds.clear()
         stopWidgetProgressLoop()
         widgetSyncJob?.cancel()
         widgetSyncJob = null
@@ -1086,9 +1409,88 @@ class MusicPlayerService : MediaSessionService() {
         }
     }
 
-    private fun isStreamUriPlayable(url: String): Boolean {
-        if (!url.startsWith("http://") && !url.startsWith("https://")) return true
-        return try {
+    private fun isResolvedSoundCloudUri(uriStr: String): Boolean {
+        return uriStr.contains("playback.media-streaming.soundcloud.cloud", ignoreCase = true) ||
+            uriStr.contains("cf-hls-media.sndcdn.com", ignoreCase = true) ||
+            uriStr.contains("cf-media.sndcdn.com", ignoreCase = true) ||
+            uriStr.contains("googlevideo.com", ignoreCase = true) ||
+            uriStr.contains(".m3u8", ignoreCase = true)
+    }
+
+    private fun applyResolvedSoundCloudStream(
+        item: MediaItem,
+        resolved: SoundCloudExtractorService.ResolvedSoundCloudStream
+    ): MediaItem {
+        return when (resolved) {
+            is SoundCloudExtractorService.ResolvedSoundCloudStream.Hls -> item.buildUpon()
+                .setUri(Uri.parse(resolved.playlistUrl))
+                .setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                .setCustomCacheKey(null)
+                .build()
+            is SoundCloudExtractorService.ResolvedSoundCloudStream.Progressive -> item.buildUpon()
+                .setUri(Uri.parse(resolved.streamUrl))
+                .setMimeType(null)
+                .setCustomCacheKey(resolved.cacheKey)
+                .build()
+        }
+    }
+
+    private fun resolveSoundCloudMediaItemSync(item: MediaItem): MediaItem {
+        if (!item.mediaId.startsWith("soundcloud_")) return item
+        val uriStr = item.localConfiguration?.uri?.toString().orEmpty()
+        if (uriStr.startsWith("file://") || uriStr.startsWith("content://") || isResolvedSoundCloudUri(uriStr)) {
+            return item
+        }
+
+        // Check offline file first across all supported audio extensions
+        val safeBase = item.mediaId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val offlineDir = TrackDownloadManager.getOfflineTracksDirectory(this)
+        val offlineFile = listOf(".mp3", ".m4a", ".webm", ".ogg", ".flac", ".wav")
+            .map { File(offlineDir, "$safeBase$it") }
+            .firstOrNull { it.exists() && it.length() >= 51_200L }
+        if (offlineFile != null) {
+            return item.buildUpon()
+                .setUri(Uri.fromFile(offlineFile))
+                .setMimeType(null)
+                .build()
+        }
+        val db = try { AppDatabase.getDatabase(this) } catch (_: Exception) { null }
+        val cachedEntity = try { db?.cachedTrackDao()?.getTrackByIdDirect(item.mediaId) } catch (_: Exception) { null }
+        if (cachedEntity?.localFilePath != null) {
+            val deviceFile = File(cachedEntity.localFilePath)
+            if (deviceFile.exists() && deviceFile.length() >= 51_200L) {
+                return item.buildUpon()
+                    .setUri(Uri.fromFile(deviceFile))
+                    .setMimeType(null)
+                    .build()
+            }
+        }
+
+        val indexed = mediaMetadataIndex[item.mediaId]
+        val title = item.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() }
+            ?: cachedEntity?.title?.takeIf { it.isNotBlank() }
+            ?: indexed?.first.orEmpty()
+        val artist = item.mediaMetadata.artist?.toString()?.takeIf { it.isNotBlank() }
+            ?: cachedEntity?.artist?.takeIf { it.isNotBlank() }
+            ?: indexed?.second.orEmpty()
+
+        val resolved = SoundCloudExtractorService.resolvePlayableStreamSync(
+            trackIdOrMediaId = item.mediaId,
+            title = title,
+            artist = artist,
+            fallbackBackendUrl = uriStr.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        ) ?: return item
+
+        return applyResolvedSoundCloudStream(item, resolved)
+    }
+
+    private fun probeStreamUri(url: String): StreamProbeResult {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            return StreamProbeResult.PLAYABLE_PROGRESSIVE
+        }
+        val now = System.currentTimeMillis()
+        getCachedProbeResult(url, now)?.let { return it }
+        val result = try {
             val client = NetworkClient.getExternalOkHttpClient(this).newBuilder()
                 .connectTimeout(3000, java.util.concurrent.TimeUnit.MILLISECONDS)
                 .readTimeout(3000, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -1097,31 +1499,55 @@ class MusicPlayerService : MediaSessionService() {
             val request = okhttp3.Request.Builder()
                 .url(url)
                 .get()
-                .header("Range", "bytes=0-1024")
+                .header("Range", "bytes=0-4095")
                 .build()
             client.newCall(request).execute().use { response ->
-                if (response.code !in 200..399) return@use false
-                val contentType = response.header("Content-Type").orEmpty().lowercase()
-                // Reject HLS playlists (.m3u8), HTML error pages, and JSON responses so
-                // ResolvingDataSource falls back cleanly instead of feeding text to ProgressiveMediaSource.
-                if (contentType.contains("mpegurl") ||
-                    contentType.contains("text/html") ||
-                    contentType.contains("application/json")
-                ) {
-                    return@use false
-                }
+                val contentType = response.header("Content-Type")
                 val headBytes = response.body?.source()?.let { source ->
-                    source.request(128)
-                    source.buffer.clone().readUtf8(minOf(source.buffer.size, 128L))
-                }.orEmpty()
-                val trimmedHead = headBytes.trimStart()
-                if (trimmedHead.startsWith("#EXTM3U") || trimmedHead.contains("#EXT-X-KEY", ignoreCase = true)) {
-                    return@use false
+                    source.request(4096)
+                    val available = minOf(source.buffer.size, 4096L).toInt()
+                    if (available > 0) source.buffer.clone().readByteArray(available.toLong()) else ByteArray(0)
+                } ?: ByteArray(0)
+                val initial = classifyStreamResponse(response.code, contentType, headBytes)
+                if (initial == StreamProbeResult.PLAYABLE_HLS) {
+                    val playlistText = String(headBytes, Charsets.UTF_8)
+                    val validation = HlsManifestValidator.validateManifest(
+                        playlistText = playlistText,
+                        baseUrl = response.request.url.toString(),
+                        fetchVariant = { variantUrl ->
+                            runCatching {
+                                client.newCall(okhttp3.Request.Builder().url(variantUrl).get().build())
+                                    .execute()
+                                    .use { vResp ->
+                                        if (!vResp.isSuccessful) null
+                                        else vResp.body?.let { body ->
+                                            com.musicplayer.android.core.network.BoundedHttpReader
+                                                .readBytesLimited(body, 512L * 1024L)
+                                                ?.toString(Charsets.UTF_8)
+                                        }
+                                    }
+                            }.getOrNull()
+                        }
+                    )
+                    if (validation == HlsManifestValidator.HlsValidationResult.ENCRYPTED_DRM ||
+                        validation == HlsManifestValidator.HlsValidationResult.INVALID
+                    ) {
+                        StreamProbeResult.UNPLAYABLE
+                    } else {
+                        StreamProbeResult.PLAYABLE_HLS
+                    }
+                } else {
+                    initial
                 }
-                true
             }
-        } catch (e: Exception) {
-            false
+        } catch (_: Exception) {
+            StreamProbeResult.UNPLAYABLE
         }
+        streamProbeCache[url] = result to now
+        return result
+    }
+
+    private fun isStreamUriPlayable(url: String): Boolean {
+        return probeStreamUri(url) == StreamProbeResult.PLAYABLE_PROGRESSIVE
     }
 }

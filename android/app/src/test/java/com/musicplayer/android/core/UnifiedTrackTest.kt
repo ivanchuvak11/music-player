@@ -2,9 +2,9 @@ package com.musicplayer.android.core
 
 import com.musicplayer.android.core.audio.TrackSource
 import com.musicplayer.android.core.audio.UnifiedTrack
-import com.musicplayer.android.core.audio.deduplicateBySourceAndId
-import com.musicplayer.android.core.audio.mergeAndDeduplicateSources
-import com.musicplayer.android.core.audio.sortByRelevance
+import com.musicplayer.android.core.search.deduplicateBySourceAndId
+import com.musicplayer.android.core.search.mergeAndDeduplicateSources
+import com.musicplayer.android.core.search.sortByRelevance
 import com.musicplayer.android.core.network.AudiusTrackDto
 import com.musicplayer.android.core.network.JamendoTrackDto
 import com.musicplayer.android.core.network.MusicSourceError
@@ -374,7 +374,7 @@ class UnifiedTrackTest {
 
     @Test
     fun `MultiSourceSearchResult isOfflineFallback reported correctly`() {
-        val result = com.musicplayer.android.core.audio.MultiSourceSearchResult(
+        val result = com.musicplayer.android.core.search.MultiSourceSearchResult(
             tracks = listOf(UnifiedTrack(TrackSource.JAMENDO, "j1", "Cached", "A")),
             errors = mapOf("all" to MusicSourceError.NoNetwork()),
             isOfflineFallback = true
@@ -387,7 +387,7 @@ class UnifiedTrackTest {
 
     @Test
     fun `MultiSourceSearchResult allSourcesFailed when 3 errors`() {
-        val result = com.musicplayer.android.core.audio.MultiSourceSearchResult(
+        val result = com.musicplayer.android.core.search.MultiSourceSearchResult(
             tracks = emptyList(),
             errors = mapOf(
                 "soundcloud" to MusicSourceError.Timeout("soundcloud"),
@@ -401,7 +401,7 @@ class UnifiedTrackTest {
 
     @Test
     fun `MultiSourceSearchResult hasResults is false for empty list`() {
-        val result = com.musicplayer.android.core.audio.MultiSourceSearchResult()
+        val result = com.musicplayer.android.core.search.MultiSourceSearchResult()
         assertFalse(result.hasResults)
         assertFalse(result.hasErrors)
         assertFalse(result.allSourcesFailed)

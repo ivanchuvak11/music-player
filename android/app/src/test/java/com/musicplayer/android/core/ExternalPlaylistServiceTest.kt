@@ -1,8 +1,8 @@
 package com.musicplayer.android.core
 
-import com.musicplayer.android.core.audio.ExternalPlaylistService
-import com.musicplayer.android.core.audio.ExternalPlaylistSource
-import com.musicplayer.android.core.audio.ExternalPlaylistSummary
+import com.musicplayer.android.core.online.ExternalPlaylistService
+import com.musicplayer.android.core.online.ExternalPlaylistSource
+import com.musicplayer.android.core.online.ExternalPlaylistSummary
 import com.musicplayer.android.core.network.TrackSourceResolver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull

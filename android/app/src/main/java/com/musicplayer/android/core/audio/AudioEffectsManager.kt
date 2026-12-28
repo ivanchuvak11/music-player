@@ -32,7 +32,10 @@ data class AudioEffectsState(
     val numberOfBands: Short = 5,
     val bandLevels: Map<Short, Short> = defaultBandLevels(),
     val minBandLevel: Short = -1000,
-    val maxBandLevel: Short = 1000
+    val maxBandLevel: Short = 1000,
+    val isHardwareAttached: Boolean = false,
+    val isEqualizerSupported: Boolean = true,
+    val isBassBoostSupported: Boolean = true
 ) {
     companion object {
         const val PRESET_FLAT = "Звичайний"
@@ -86,11 +89,81 @@ data class AudioEffectsState(
  * Fix #20: release() resets currentSessionId = 0 inside a finally block so the next
  * init() after a zombie singleton state is never silently ignored.
  */
+internal interface EqualizerHandle {
+    var enabled: Boolean
+    val bandLevelRange: ShortArray?
+    val numberOfBands: Short
+    fun setBandLevel(band: Short, level: Short)
+    fun release()
+}
+
+internal interface BassBoostHandle {
+    var enabled: Boolean
+    val strengthSupported: Boolean
+    fun setStrength(strength: Short)
+    fun release()
+}
+
+internal interface LoudnessEnhancerHandle {
+    var enabled: Boolean
+    fun setTargetGain(gainMb: Int)
+    fun release()
+}
+
+internal interface AudioEffectsFactory {
+    fun createEqualizer(sessionId: Int): EqualizerHandle
+    fun createBassBoost(sessionId: Int): BassBoostHandle
+    fun createLoudnessEnhancer(sessionId: Int): LoudnessEnhancerHandle
+}
+
+private object AndroidAudioEffectsFactory : AudioEffectsFactory {
+    override fun createEqualizer(sessionId: Int): EqualizerHandle {
+        val delegate = Equalizer(0, sessionId)
+        return object : EqualizerHandle {
+            override var enabled: Boolean
+                get() = delegate.enabled
+                set(value) { delegate.enabled = value }
+            override val bandLevelRange: ShortArray?
+                get() = delegate.bandLevelRange
+            override val numberOfBands: Short
+                get() = delegate.numberOfBands
+            override fun setBandLevel(band: Short, level: Short) = delegate.setBandLevel(band, level)
+            override fun release() = delegate.release()
+        }
+    }
+
+    override fun createBassBoost(sessionId: Int): BassBoostHandle {
+        val delegate = BassBoost(0, sessionId)
+        return object : BassBoostHandle {
+            override var enabled: Boolean
+                get() = delegate.enabled
+                set(value) { delegate.enabled = value }
+            override val strengthSupported: Boolean
+                get() = delegate.strengthSupported
+            override fun setStrength(strength: Short) = delegate.setStrength(strength)
+            override fun release() = delegate.release()
+        }
+    }
+
+    override fun createLoudnessEnhancer(sessionId: Int): LoudnessEnhancerHandle {
+        val delegate = LoudnessEnhancer(sessionId)
+        return object : LoudnessEnhancerHandle {
+            override var enabled: Boolean
+                get() = delegate.enabled
+                set(value) { delegate.enabled = value }
+            override fun setTargetGain(gainMb: Int) = delegate.setTargetGain(gainMb)
+            override fun release() = delegate.release()
+        }
+    }
+}
+
 object AudioEffectsManager {
 
-    private var equalizer: Equalizer? = null
-    private var bassBoost: BassBoost? = null
-    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var equalizer: EqualizerHandle? = null
+    private var bassBoost: BassBoostHandle? = null
+    private var loudnessEnhancer: LoudnessEnhancerHandle? = null
+    private var effectsFactory: AudioEffectsFactory = AndroidAudioEffectsFactory
+    private var hasAttemptedHardwareInit: Boolean = false
     private var currentSessionId: Int = 0
     private var audioManager: AudioManager? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
@@ -214,19 +287,22 @@ object AudioEffectsManager {
     fun init(audioSessionId: Int) {
         if (audioSessionId == 0 || audioSessionId == currentSessionId) return
         releaseEffectsOnly()
+        hasAttemptedHardwareInit = true
 
+        val canEnable = _effectsState.value.isEnabled
+        var newNumBands = _effectsState.value.numberOfBands
+        var newBandsMap = _effectsState.value.bandLevels
+        var newMinL = _effectsState.value.minBandLevel
+        var newMaxL = _effectsState.value.maxBandLevel
+
+        // Initialize each audio effect independently so a failure in BassBoost or LoudnessEnhancer
+        // never tears down a working Equalizer.
         try {
-            val canEnable = _effectsState.value.isEnabled
-            val eq = Equalizer(0, audioSessionId).apply {
-                enabled = canEnable
-            }
-            equalizer = eq
-
+            val eq = effectsFactory.createEqualizer(audioSessionId)
+            eq.enabled = canEnable
             val minL = eq.bandLevelRange?.getOrNull(0) ?: -1000
             val maxL = eq.bandLevelRange?.getOrNull(1) ?: 1000
             val numBands = eq.numberOfBands
-
-            // Apply currently active band levels to newly attached hardware equalizer
             val currentLevels = _effectsState.value.bandLevels
             val bandsMap = mutableMapOf<Short, Short>()
             for (i in 0 until numBands) {
@@ -235,42 +311,63 @@ object AudioEffectsManager {
                 val targetLevel = if (canEnable) clampedSaved else 0.toShort()
                 try {
                     eq.setBandLevel(band, targetLevel)
-                } catch (e: Throwable) { }
+                } catch (_: Throwable) {
+                }
                 bandsMap[band] = clampedSaved
             }
-
-            val bb = BassBoost(0, audioSessionId).apply {
-                enabled = canEnable
-                if (strengthSupported) {
-                    setStrength(if (canEnable) _effectsState.value.bassBoostStrength else 0.toShort())
-                }
-            }
-            bassBoost = bb
-
-            try {
-                val le = LoudnessEnhancer(audioSessionId).apply {
-                    val gain = _effectsState.value.loudnessEnhancerGainMb
-                    enabled = canEnable && gain > 0
-                    if (gain > 0) setTargetGain(gain)
-                }
-                loudnessEnhancer = le
-            } catch (e: Throwable) {
-                e.printStackTrace()
-            }
-
-            // Only mark session as active once hardware effects are successfully attached
-            currentSessionId = audioSessionId
-
-            _effectsState.value = _effectsState.value.copy(
-                numberOfBands = numBands,
-                bandLevels = bandsMap,
-                minBandLevel = minL,
-                maxBandLevel = maxL
-            )
+            equalizer = eq
+            newNumBands = numBands
+            newBandsMap = bandsMap
+            newMinL = minL
+            newMaxL = maxL
         } catch (e: Throwable) {
             e.printStackTrace()
-            // Clean up partially initialized effects and reset currentSessionId to 0 for clean retry
-            releaseEffectsOnly()
+            equalizer = null
+        }
+
+        try {
+            val bb = effectsFactory.createBassBoost(audioSessionId)
+            bb.enabled = canEnable
+            if (bb.strengthSupported) {
+                bb.setStrength(if (canEnable) _effectsState.value.bassBoostStrength else 0.toShort())
+            }
+            bassBoost = bb
+        } catch (e: Throwable) {
+            e.printStackTrace()
+            bassBoost = null
+        }
+
+        try {
+            val le = effectsFactory.createLoudnessEnhancer(audioSessionId)
+            val gain = _effectsState.value.loudnessEnhancerGainMb
+            le.enabled = canEnable && gain > 0
+            if (gain > 0) le.setTargetGain(gain)
+            loudnessEnhancer = le
+        } catch (e: Throwable) {
+            e.printStackTrace()
+            loudnessEnhancer = null
+        }
+
+        val anyAttached = equalizer != null || bassBoost != null || loudnessEnhancer != null
+        if (anyAttached) {
+            currentSessionId = audioSessionId
+            _effectsState.value = _effectsState.value.copy(
+                numberOfBands = newNumBands,
+                bandLevels = newBandsMap,
+                minBandLevel = newMinL,
+                maxBandLevel = newMaxL,
+                isHardwareAttached = true,
+                isEqualizerSupported = equalizer != null,
+                isBassBoostSupported = bassBoost != null
+            )
+        } else {
+            currentSessionId = 0
+            _effectsState.value = _effectsState.value.copy(
+                isEnabled = false,
+                isHardwareAttached = false,
+                isEqualizerSupported = false,
+                isBassBoostSupported = false
+            )
         }
     }
 
@@ -279,7 +376,8 @@ object AudioEffectsManager {
         val appContext = context?.applicationContext
         val headphonesConnected = appContext?.let { isHeadphonesConnected(it) } ?: _effectsState.value.isHeadphonesConnected
 
-        val actualEnabled = enabled
+        val hasAnyHardware = equalizer != null || bassBoost != null || loudnessEnhancer != null
+        val actualEnabled = if (enabled && hasAttemptedHardwareInit && !hasAnyHardware) false else enabled
 
         if (actualEnabled) {
             try {
@@ -372,6 +470,7 @@ object AudioEffectsManager {
         }
 
         val bandsMap = mutableMapOf<Short, Short>()
+        val isActive = _effectsState.value.isEnabled
         for (i in 0 until numBands) {
             val band = i.toShort()
             val targetLevel = levels.getOrElse(i) { 0.toShort() }
@@ -381,13 +480,15 @@ object AudioEffectsManager {
             } catch (e: Throwable) { }
         }
 
-        try {
-            bassBoost?.let {
-                if (it.strengthSupported) {
-                    it.setStrength(targetBassStrength)
+        if (isActive) {
+            try {
+                bassBoost?.let {
+                    if (it.strengthSupported) {
+                        it.setStrength(targetBassStrength)
+                    }
                 }
-            }
-        } catch (e: Throwable) { }
+            } catch (e: Throwable) { }
+        }
 
         _effectsState.value = _effectsState.value.copy(
             currentPreset = presetName,
@@ -400,14 +501,16 @@ object AudioEffectsManager {
     @Synchronized
     fun setBassBoost(strength: Short, context: Context? = null) {
         val clampedStrength = strength.coerceIn(0, 1000)
-        try {
-            bassBoost?.let {
-                if (it.strengthSupported) {
-                    it.setStrength(clampedStrength)
+        if (_effectsState.value.isEnabled) {
+            try {
+                bassBoost?.let {
+                    if (it.strengthSupported) {
+                        it.setStrength(clampedStrength)
+                    }
                 }
+            } catch (e: Throwable) {
+                e.printStackTrace()
             }
-        } catch (e: Throwable) {
-            e.printStackTrace()
         }
 
         _effectsState.value = _effectsState.value.copy(
@@ -557,5 +660,15 @@ object AudioEffectsManager {
         }
 
         releaseEffectsOnly()
+        hasAttemptedHardwareInit = false
+        _effectsState.value = _effectsState.value.copy(isHardwareAttached = false)
+    }
+
+    @Synchronized
+    internal fun resetForTesting(factory: AudioEffectsFactory = AndroidAudioEffectsFactory) {
+        releaseEffectsOnly()
+        effectsFactory = factory
+        hasAttemptedHardwareInit = false
+        _effectsState.value = AudioEffectsState()
     }
 }

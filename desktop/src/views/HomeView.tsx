@@ -227,7 +227,7 @@ export const HomeView: React.FC = () => {
                 }}
               >
                 <div className="art-box">
-                  <CoverImage src={item.artworkUrl} title={item.title} source={item.source} />
+                  <CoverImage src={item.artworkUrl} title={item.title} source={item.source} quality="high" />
                   <span className="src-badge">{getTrackSourceLabel(item.source)}</span>
                   <div className="hover-play">
                     {currentTrack?.uid === item.uid && isPlaying ? <IconPause size={15} /> : <IconPlay size={15} />}

@@ -4,9 +4,11 @@ import android.net.Uri
 import android.util.Log
 import com.musicplayer.android.core.network.MusicApiService
 import com.musicplayer.android.core.network.ServerConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
+import com.musicplayer.android.core.online.YouTubeExtractorService
 
 /**
  * AutoplayService — Multi-Source Contextual & Semantic Music Similarity.
@@ -21,10 +23,55 @@ import kotlinx.coroutines.withContext
 object AutoplayService {
 
     private const val TAG = "AutoplayService"
-    private val contextualSimilarCache = java.util.concurrent.ConcurrentHashMap<String, List<AudioTrack>>()
+    private const val MAX_SIMILAR_CACHE_ENTRIES = 40
+    private const val SIMILAR_CACHE_TTL_MS = 15L * 60L * 1000L
+
+    private data class CachedSimilarTracks(val tracks: List<AudioTrack>, val cachedAtMs: Long)
+
+    private val similarCacheLock = Any()
+    private val contextualSimilarCache = object : LinkedHashMap<String, CachedSimilarTracks>(
+        MAX_SIMILAR_CACHE_ENTRIES,
+        0.75f,
+        true
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, CachedSimilarTracks>?
+        ): Boolean = size > MAX_SIMILAR_CACHE_ENTRIES
+    }
+
+    internal fun putContextualCacheForTesting(
+        key: String,
+        tracks: List<AudioTrack>,
+        cachedAtMs: Long = System.currentTimeMillis()
+    ) {
+        synchronized(similarCacheLock) {
+            contextualSimilarCache[key] = CachedSimilarTracks(tracks, cachedAtMs)
+        }
+    }
+
+    internal fun getFilteredContextualCache(
+        cacheKey: String,
+        existingIds: Set<String>,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<AudioTrack>? {
+        val entry = synchronized(similarCacheLock) {
+            contextualSimilarCache[cacheKey]
+        } ?: return null
+        if (nowMs - entry.cachedAtMs >= SIMILAR_CACHE_TTL_MS) {
+            synchronized(similarCacheLock) {
+                contextualSimilarCache.remove(cacheKey)
+            }
+            return null
+        }
+        return entry.tracks.filter { track ->
+            UnplayableTrackRegistry.isTrackDisplayable(track) && track.id !in existingIds
+        }
+    }
 
     fun clearCache() {
-        contextualSimilarCache.clear()
+        synchronized(similarCacheLock) {
+            contextualSimilarCache.clear()
+        }
     }
 
     /**
@@ -134,9 +181,8 @@ object AutoplayService {
         limit: Int = 16
     ): List<AudioTrack> = withContext(Dispatchers.IO) {
         val cacheKey = "${seedTrack.id}_$limit"
-        val cached = contextualSimilarCache[cacheKey]
-        if (cached != null && cached.isNotEmpty()) {
-            return@withContext cached
+        getFilteredContextualCache(cacheKey, existingIds)?.takeIf { it.isNotEmpty() }?.let {
+            return@withContext it
         }
 
         val (cleanArtist, cleanTitle) = extractCleanMetadata(seedTrack)
@@ -168,6 +214,8 @@ object AutoplayService {
                     val searched = YouTubeExtractorService.search(combinedQuery, limit = 10)
                     list.addAll(searched.map { AudioTrack.fromYouTube(it, backendBaseUrl) })
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "YouTube contextual fetch error: ${e.message}")
             }
@@ -196,6 +244,8 @@ object AutoplayService {
                                 }
                             }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.w(TAG, "SoundCloud contextual fetch error: ${e.message}")
                     }
@@ -260,7 +310,9 @@ object AutoplayService {
 
         Log.d(TAG, "Contextual similar tracks: got ${interleaved.size} (YT: ${filteredYt.size}, SC: ${filteredSc.size})")
         if (interleaved.isNotEmpty()) {
-            contextualSimilarCache[cacheKey] = interleaved
+            synchronized(similarCacheLock) {
+                contextualSimilarCache[cacheKey] = CachedSimilarTracks(interleaved, System.currentTimeMillis())
+            }
         }
         interleaved
     }

@@ -1,10 +1,10 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using MusicPlayer.Api.Data;
 using MusicPlayer.Api.DTOs.Playlists;
-using MusicPlayer.Api.Models;
+using MusicPlayer.Api.Services;
 
 namespace MusicPlayer.Api.Controllers;
 
@@ -13,117 +13,101 @@ namespace MusicPlayer.Api.Controllers;
 [Authorize]
 public class PlaylistsController : ControllerBase
 {
-    private readonly AppDbContext _db;
+    private readonly PlaylistService _playlistService;
 
-    public PlaylistsController(AppDbContext db)
+    [ActivatorUtilitiesConstructor]
+    public PlaylistsController(PlaylistService playlistService)
     {
-        _db = db;
+        _playlistService = playlistService;
+    }
+
+    public PlaylistsController(AppDbContext db) : this(new PlaylistService(db))
+    {
     }
 
     private int? GetCurrentUserId()
     {
         var value = User.FindFirstValue(ClaimTypes.NameIdentifier);
-
-        return int.TryParse(value, out var userId)
-            ? userId
-            : null;
+        return int.TryParse(value, out var userId) ? userId : null;
     }
 
     // GET /api/playlists
     [HttpGet]
-    public async Task<IActionResult> GetPlaylists()
+    public async Task<IActionResult> GetPlaylists(
+        [FromQuery] int? limit = null,
+        [FromQuery] int? offset = null)
     {
         var userId = GetCurrentUserId();
-
         if (userId is null)
             return Unauthorized();
 
-        var playlists = await _db.Playlists
-            .AsNoTracking()
-            .Where(p => p.UserId == userId)
-            .OrderByDescending(p => p.CreatedAt)
-            .Select(p => new
-            {
-                p.Id,
-                p.Name,
-                p.CreatedAt,
-                TrackCount = p.Tracks.Count
-            })
-            .ToListAsync();
+        var result = await _playlistService.GetPlaylistsAsync(userId.Value, limit, offset);
+        if (Response is not null)
+        {
+            Response.Headers["X-Total-Count"] = result.TotalCount.ToString();
+        }
 
-        return Ok(playlists);
+        return Ok(result.Items.Select(p => new
+        {
+            p.Id,
+            p.Name,
+            p.CreatedAt,
+            p.TrackCount
+        }));
     }
 
     // GET /api/playlists/5
     [HttpGet("{id:int}")]
-    public async Task<IActionResult> GetPlaylist(int id)
+    public async Task<IActionResult> GetPlaylist(
+        int id,
+        [FromQuery] int? trackLimit = null,
+        [FromQuery] int? trackOffset = null)
     {
         var userId = GetCurrentUserId();
-
         if (userId is null)
             return Unauthorized();
 
-        var playlist = await _db.Playlists
-            .AsNoTracking()
-            .Where(p => p.Id == id && p.UserId == userId)
-            .Select(p => new
-            {
-                p.Id,
-                p.Name,
-                p.CreatedAt,
-
-                Tracks = p.Tracks
-                    .OrderBy(t => t.AddedAt)
-                    .Select(t => new
-                    {
-                        t.Id,
-                        t.Source,
-                        t.ExternalId,
-                        t.Title,
-                        t.Artist,
-                        t.ArtworkUrl,
-                        t.DurationMs,
-                        t.AddedAt
-                    })
-                    .ToList()
-            })
-            .SingleOrDefaultAsync();
-
-        if (playlist is null)
+        var detail = await _playlistService.GetPlaylistAsync(userId.Value, id, trackLimit, trackOffset);
+        if (detail is null)
             return NotFound(new { message = "Playlist not found." });
 
-        return Ok(playlist);
+        if (Response is not null)
+        {
+            Response.Headers["X-Total-Count"] = detail.TotalTracks.ToString();
+        }
+
+        return Ok(new
+        {
+            detail.Id,
+            detail.Name,
+            detail.CreatedAt,
+            Tracks = detail.Tracks.Select(t => new
+            {
+                t.Id,
+                t.Source,
+                t.ExternalId,
+                t.Title,
+                t.Artist,
+                t.ArtworkUrl,
+                t.DurationMs,
+                t.AddedAt
+            })
+        });
     }
 
     // POST /api/playlists
     [HttpPost]
-    public async Task<IActionResult> CreatePlaylist(
-        CreatePlaylistRequest request)
+    public async Task<IActionResult> CreatePlaylist(CreatePlaylistRequest request)
     {
         var userId = GetCurrentUserId();
-
         if (userId is null)
             return Unauthorized();
 
-        var name = request.Name?.Trim() ?? string.Empty;
+        var result = await _playlistService.CreatePlaylistAsync(userId.Value, request);
+        if (result.Status == PlaylistMutationStatus.BadRequest)
+            return BadRequest(new { message = result.ErrorMessage });
 
-        if (string.IsNullOrWhiteSpace(name))
-        {
-            return BadRequest(new
-            {
-                message = "Playlist name is required."
-            });
-        }
-
-        var playlist = new Playlist
-        {
-            Name = name,
-            UserId = userId.Value
-        };
-
-        _db.Playlists.Add(playlist);
-        await _db.SaveChangesAsync();
-
+        var playlist = result.Value!;
         return CreatedAtAction(
             nameof(GetPlaylist),
             new { id = playlist.Id },
@@ -137,134 +121,44 @@ public class PlaylistsController : ControllerBase
 
     // POST /api/playlists/5/tracks
     [HttpPost("{id:int}/tracks")]
-    public async Task<IActionResult> AddTrack(
-        int id,
-        AddTrackRequest request)
+    public async Task<IActionResult> AddTrack(int id, AddTrackRequest request)
     {
         var userId = GetCurrentUserId();
-
         if (userId is null)
             return Unauthorized();
 
-        var playlist = await _db.Playlists
-            .SingleOrDefaultAsync(
-                p => p.Id == id &&
-                     p.UserId == userId);
-
-        if (playlist is null)
+        var result = await _playlistService.AddTrackAsync(userId.Value, id, request);
+        return result.Status switch
         {
-            return NotFound(new
+            PlaylistMutationStatus.NotFound => NotFound(new { message = result.ErrorMessage }),
+            PlaylistMutationStatus.BadRequest => BadRequest(new { message = result.ErrorMessage }),
+            PlaylistMutationStatus.Conflict => Conflict(new { message = result.ErrorMessage }),
+            _ => Ok(new
             {
-                message = "Playlist not found."
-            });
-        }
-
-        var source = request.Source?.Trim().ToLowerInvariant() ?? string.Empty;
-
-        if (source != "audius" &&
-            source != "youtube" &&
-            source != "soundcloud" &&
-            source != "jamendo")
-        {
-            return BadRequest(new
-            {
-                message = "Source must be audius, youtube, soundcloud or jamendo."
-            });
-        }
-
-        var externalId = request.ExternalId?.Trim() ?? string.Empty;
-        var title = request.Title?.Trim() ?? string.Empty;
-        var artist = request.Artist?.Trim() ?? string.Empty;
-
-        if (string.IsNullOrWhiteSpace(externalId) ||
-            string.IsNullOrWhiteSpace(title))
-        {
-            return BadRequest(new
-            {
-                message = "ExternalId and Title are required."
-            });
-        }
-
-        var alreadyExists = await _db.PlaylistTracks.AnyAsync(t =>
-            t.PlaylistId == id &&
-            t.Source == source &&
-            t.ExternalId == externalId);
-
-        if (alreadyExists)
-        {
-            return Conflict(new
-            {
-                message = "Track is already in this playlist."
-            });
-        }
-
-        var track = new PlaylistTrack
-        {
-            PlaylistId = id,
-            Source = source,
-            ExternalId = externalId,
-            Title = title,
-            Artist = artist,
-            ArtworkUrl = request.ArtworkUrl,
-            DurationMs = request.DurationMs
+                result.Value!.Id,
+                result.Value.Source,
+                result.Value.ExternalId,
+                result.Value.Title,
+                result.Value.Artist,
+                result.Value.ArtworkUrl,
+                result.Value.DurationMs,
+                result.Value.AddedAt
+            })
         };
-
-        _db.PlaylistTracks.Add(track);
-
-        try
-        {
-            await _db.SaveChangesAsync();
-        }
-        catch (DbUpdateException ex) when (ex.IsUniqueConstraintViolation())
-        {
-            return Conflict(new
-            {
-                message = "Track is already in this playlist."
-            });
-        }
-
-        return Ok(new
-        {
-            track.Id,
-            track.Source,
-            track.ExternalId,
-            track.Title,
-            track.Artist,
-            track.ArtworkUrl,
-            track.DurationMs,
-            track.AddedAt
-        });
     }
 
     // DELETE /api/playlists/5/tracks/10
     [HttpDelete("{playlistId:int}/tracks/{trackId:int}")]
-    public async Task<IActionResult> RemoveTrack(
-        int playlistId,
-        int trackId)
+    public async Task<IActionResult> RemoveTrack(int playlistId, int trackId)
     {
         var userId = GetCurrentUserId();
-
         if (userId is null)
             return Unauthorized();
 
-        var track = await _db.PlaylistTracks
-            .SingleOrDefaultAsync(t =>
-                t.Id == trackId &&
-                t.PlaylistId == playlistId &&
-                t.Playlist.UserId == userId);
-
-        if (track is null)
-        {
-            return NotFound(new
-            {
-                message = "Track not found."
-            });
-        }
-
-        _db.PlaylistTracks.Remove(track);
-        await _db.SaveChangesAsync();
-
-        return NoContent();
+        var removed = await _playlistService.RemoveTrackAsync(userId.Value, playlistId, trackId);
+        return removed
+            ? NoContent()
+            : NotFound(new { message = "Track not found." });
     }
 
     // DELETE /api/playlists/5
@@ -272,26 +166,12 @@ public class PlaylistsController : ControllerBase
     public async Task<IActionResult> DeletePlaylist(int id)
     {
         var userId = GetCurrentUserId();
-
         if (userId is null)
             return Unauthorized();
 
-        var playlist = await _db.Playlists
-            .SingleOrDefaultAsync(
-                p => p.Id == id &&
-                     p.UserId == userId);
-
-        if (playlist is null)
-        {
-            return NotFound(new
-            {
-                message = "Playlist not found."
-            });
-        }
-
-        _db.Playlists.Remove(playlist);
-        await _db.SaveChangesAsync();
-
-        return NoContent();
+        var deleted = await _playlistService.DeletePlaylistAsync(userId.Value, id);
+        return deleted
+            ? NoContent()
+            : NotFound(new { message = "Playlist not found." });
     }
 }

@@ -12,8 +12,8 @@ FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS final
 WORKDIR /app
 EXPOSE 5116
 ENV ASPNETCORE_URLS=http://+:5116
-ENV ASPNETCORE_ENVIRONMENT=Development
 
 COPY --from=build /app/publish .
+USER $APP_UID
 ENTRYPOINT ["dotnet", "MusicPlayer.Api.dll"]
 

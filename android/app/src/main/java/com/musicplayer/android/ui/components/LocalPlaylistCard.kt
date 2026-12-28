@@ -25,9 +25,9 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.compose.ui.Alignment
@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.musicplayer.android.R
+import com.musicplayer.android.core.audio.areTrackIdsEqual
 import com.musicplayer.android.core.audio.toAudioTrack
 import com.musicplayer.android.core.database.LocalPlaylistEntity
 import com.musicplayer.android.core.viewmodel.MainPlayerViewModel
@@ -56,13 +57,13 @@ fun LocalPlaylistCard(
     modifier: Modifier = Modifier
 ) {
     val tracksFlow = remember(playlist.id) { viewModel.getPlaylistTracks(playlist.id) }
-    val tracks by tracksFlow.collectAsState(initial = emptyList())
+    val tracks by tracksFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val playbackStatusFlow = remember(viewModel) {
         viewModel.playbackState
             .map { it.currentTrack?.id to it.isPlaying }
             .distinctUntilChanged()
     }
-    val playbackStatus by playbackStatusFlow.collectAsState(initial = null to false)
+    val playbackStatus by playbackStatusFlow.collectAsStateWithLifecycle(initialValue = null to false)
     val currentTrackId = playbackStatus.first
     val isPlaybackPlaying = playbackStatus.second
     val arrowRotation by animateFloatAsState(
@@ -114,8 +115,11 @@ fun LocalPlaylistCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                val collageArtworkUrls = remember(tracks) {
+                    tracks.mapNotNull { it.artworkUrl?.takeIf { url -> url.isNotBlank() } }.distinct()
+                }
                 PlaylistCoverCollage(
-                    artworkUrls = tracks.mapNotNull { it.artworkUrl?.takeIf { url -> url.isNotBlank() } }.distinct(),
+                    artworkUrls = collageArtworkUrls,
                     size = 48.dp
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -225,8 +229,8 @@ fun LocalPlaylistCard(
                         color = DarkRefTheme.TextSecondary
                     )
                 } else {
-                    tracks.forEach { trackEntity ->
-                        val isTrackCurrent = currentTrackId == trackEntity.trackId
+                    tracks.forEachIndexed { trackIndex, trackEntity ->
+                        val isTrackCurrent = areTrackIdsEqual(currentTrackId, trackEntity.trackId)
                         val isTrackPlaying = isTrackCurrent && isPlaybackPlaying
                         Row(
                             modifier = Modifier
@@ -236,7 +240,7 @@ fun LocalPlaylistCard(
                                     if (isTrackCurrent) {
                                         if (isPlaybackPlaying) viewModel.pause() else viewModel.play()
                                     } else {
-                                        viewModel.playTrack(trackEntity.toAudioTrack())
+                                        viewModel.playLocalPlaylist(playlist.id, trackIndex)
                                     }
                                 }
                                 .padding(horizontal = 4.dp, vertical = 6.dp),
@@ -269,7 +273,7 @@ fun LocalPlaylistCard(
                                             if (isTrackCurrent) {
                                                 if (isPlaybackPlaying) viewModel.pause() else viewModel.play()
                                             } else {
-                                                viewModel.playTrack(trackEntity.toAudioTrack())
+                                                viewModel.playLocalPlaylist(playlist.id, trackIndex)
                                             }
                                         },
                                     contentAlignment = Alignment.Center

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -14,6 +15,8 @@ namespace MusicPlayer.Api.Controllers;
 [EnableRateLimiting("auth")]
 public class AuthController : ControllerBase
 {
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> NonRelationalRefreshLocks = new();
+
     private readonly AppDbContext _db;
     private readonly JwtService _jwtService;
     private readonly PasswordHasher<User> _passwordHasher = new();
@@ -72,17 +75,11 @@ public class AuthController : ControllerBase
             user,
             password);
 
+        await using var transaction = _db.Database.IsRelational()
+            ? await _db.Database.BeginTransactionAsync()
+            : null;
+
         _db.Users.Add(user);
-
-        var token = _jwtService.GenerateAccessToken(user);
-        var refreshToken = _jwtService.GenerateRefreshToken();
-
-        _db.RefreshTokens.Add(new RefreshToken
-        {
-            UserId = user.Id,
-            Token = refreshToken,
-            ExpiresAt = DateTime.UtcNow.AddDays(30)
-        });
 
         try
         {
@@ -94,6 +91,23 @@ public class AuthController : ControllerBase
             {
                 message = "User with this email already exists."
             });
+        }
+
+        var token = _jwtService.GenerateAccessToken(user);
+        var refreshToken = _jwtService.GenerateRefreshToken();
+
+        _db.RefreshTokens.Add(new RefreshToken
+        {
+            UserId = user.Id,
+            Token = JwtService.HashRefreshToken(refreshToken),
+            ExpiresAt = DateTime.UtcNow.AddDays(30)
+        });
+
+        await _db.SaveChangesAsync();
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync();
         }
 
         return Created(
@@ -155,7 +169,7 @@ public class AuthController : ControllerBase
         _db.RefreshTokens.Add(new RefreshToken
         {
             UserId = user.Id,
-            Token = refreshToken,
+            Token = JwtService.HashRefreshToken(refreshToken),
             ExpiresAt = DateTime.UtcNow.AddDays(30)
         });
 
@@ -184,42 +198,107 @@ public class AuthController : ControllerBase
         }
 
         var tokenString = request.RefreshToken.Trim();
-        var storedToken = await _db.RefreshTokens
-            .Include(r => r.User)
-            .SingleOrDefaultAsync(r => r.Token == tokenString);
+        var tokenHash = JwtService.HashRefreshToken(tokenString);
 
-        if (storedToken is null || !storedToken.IsActive)
+        if (_db.Database.IsRelational())
         {
-            return Unauthorized(new
+            await using var transaction = await _db.Database.BeginTransactionAsync();
+
+            var storedToken = await _db.RefreshTokens
+                .AsNoTracking()
+                .Include(r => r.User)
+                .SingleOrDefaultAsync(r => r.Token == tokenHash);
+
+            if (storedToken is null || !storedToken.IsActive)
             {
-                message = "Invalid or expired refresh token."
+                return Unauthorized(new
+                {
+                    message = "Invalid or expired refresh token."
+                });
+            }
+
+            var now = DateTime.UtcNow;
+            var updatedRows = await _db.RefreshTokens
+                .Where(r => r.Id == storedToken.Id && r.RevokedAt == null && r.ExpiresAt > now)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(r => r.RevokedAt, now));
+
+            if (updatedRows != 1)
+            {
+                return Unauthorized(new
+                {
+                    message = "Invalid or expired refresh token."
+                });
+            }
+
+            var newAccessToken = _jwtService.GenerateAccessToken(storedToken.User);
+            var newRefreshToken = _jwtService.GenerateRefreshToken();
+
+            _db.RefreshTokens.Add(new RefreshToken
+            {
+                UserId = storedToken.UserId,
+                Token = JwtService.HashRefreshToken(newRefreshToken),
+                ExpiresAt = now.AddDays(30)
+            });
+
+            await _db.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return Ok(new AuthResponse
+            {
+                Token = newAccessToken,
+                RefreshToken = newRefreshToken,
+                ExpiresIn = _jwtService.GetAccessTokenExpirationSeconds(),
+                UserId = storedToken.User.Id,
+                Username = storedToken.User.Username,
+                Email = storedToken.User.Email
             });
         }
 
-        // Token rotation: revoke current token
-        storedToken.RevokedAt = DateTime.UtcNow;
-
-        var newAccessToken = _jwtService.GenerateAccessToken(storedToken.User);
-        var newRefreshToken = _jwtService.GenerateRefreshToken();
-
-        _db.RefreshTokens.Add(new RefreshToken
+        var sem = NonRelationalRefreshLocks.GetOrAdd(tokenHash, _ => new SemaphoreSlim(1, 1));
+        await sem.WaitAsync();
+        try
         {
-            UserId = storedToken.UserId,
-            Token = newRefreshToken,
-            ExpiresAt = DateTime.UtcNow.AddDays(30)
-        });
+            var storedToken = await _db.RefreshTokens
+                .Include(r => r.User)
+                .SingleOrDefaultAsync(r => r.Token == tokenHash);
 
-        await _db.SaveChangesAsync();
+            if (storedToken is null || !storedToken.IsActive)
+            {
+                return Unauthorized(new
+                {
+                    message = "Invalid or expired refresh token."
+                });
+            }
 
-        return Ok(new AuthResponse
+            var now = DateTime.UtcNow;
+            storedToken.RevokedAt = now;
+
+            var newAccessToken = _jwtService.GenerateAccessToken(storedToken.User);
+            var newRefreshToken = _jwtService.GenerateRefreshToken();
+
+            _db.RefreshTokens.Add(new RefreshToken
+            {
+                UserId = storedToken.UserId,
+                Token = JwtService.HashRefreshToken(newRefreshToken),
+                ExpiresAt = now.AddDays(30)
+            });
+
+            await _db.SaveChangesAsync();
+
+            return Ok(new AuthResponse
+            {
+                Token = newAccessToken,
+                RefreshToken = newRefreshToken,
+                ExpiresIn = _jwtService.GetAccessTokenExpirationSeconds(),
+                UserId = storedToken.User.Id,
+                Username = storedToken.User.Username,
+                Email = storedToken.User.Email
+            });
+        }
+        finally
         {
-            Token = newAccessToken,
-            RefreshToken = newRefreshToken,
-            ExpiresIn = _jwtService.GetAccessTokenExpirationSeconds(),
-            UserId = storedToken.User.Id,
-            Username = storedToken.User.Username,
-            Email = storedToken.User.Email
-        });
+            sem.Release();
+        }
     }
 
     [HttpPost("revoke")]
@@ -234,13 +313,34 @@ public class AuthController : ControllerBase
         }
 
         var tokenString = request.RefreshToken.Trim();
-        var storedToken = await _db.RefreshTokens
-            .SingleOrDefaultAsync(r => r.Token == tokenString);
+        var tokenHash = JwtService.HashRefreshToken(tokenString);
 
-        if (storedToken is not null && storedToken.IsActive)
+        if (_db.Database.IsRelational())
         {
-            storedToken.RevokedAt = DateTime.UtcNow;
-            await _db.SaveChangesAsync();
+            var now = DateTime.UtcNow;
+            await _db.RefreshTokens
+                .Where(r => (r.Token == tokenHash) && r.RevokedAt == null)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(r => r.RevokedAt, now));
+        }
+        else
+        {
+            var sem = NonRelationalRefreshLocks.GetOrAdd(tokenHash, _ => new SemaphoreSlim(1, 1));
+            await sem.WaitAsync();
+            try
+            {
+                var storedToken = await _db.RefreshTokens
+                    .SingleOrDefaultAsync(r => r.Token == tokenHash);
+
+                if (storedToken is not null && storedToken.IsActive)
+                {
+                    storedToken.RevokedAt = DateTime.UtcNow;
+                    await _db.SaveChangesAsync();
+                }
+            }
+            finally
+            {
+                sem.Release();
+            }
         }
 
         return Ok(new

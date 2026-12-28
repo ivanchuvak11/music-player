@@ -1,6 +1,8 @@
 package com.musicplayer.android.core.audio
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -66,10 +68,18 @@ object PlaybackSettingsStore {
 
     internal fun syncVolumeNormalizationFlag(context: Context, enabled: Boolean) {
         init(context)
-        if (prefsState.volumeNormalization != enabled) {
-            prefsState = prefsState.copy(volumeNormalization = enabled)
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putBoolean(KEY_VOLUME_NORM, enabled).apply()
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_VOLUME_NORM, enabled).apply()
+        val mainLooper = try { Looper.getMainLooper() } catch (_: Throwable) { null }
+        val updateState = {
+            if (prefsState.volumeNormalization != enabled) {
+                prefsState = prefsState.copy(volumeNormalization = enabled)
+            }
+        }
+        if (mainLooper == null || Looper.myLooper() == mainLooper) {
+            updateState()
+        } else {
+            Handler(mainLooper).post(updateState)
         }
     }
 }

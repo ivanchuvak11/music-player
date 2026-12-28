@@ -22,6 +22,9 @@ class AuthInterceptor(
     var authToken: String? = null
 
     @Volatile
+    var sessionEpochProvider: () -> Long? = { null }
+
+    @Volatile
     var onUnauthorizedListener: (() -> Unit)? = null
 
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -33,8 +36,11 @@ class AuthInterceptor(
         val isBackendHost = configuredBase != null &&
             configuredBase.host.equals(original.url.host, ignoreCase = true) &&
             configuredBase.port == original.url.port
-        if (!token.isNullOrBlank() && isBackendHost) {
+        if (!token.isNullOrBlank() && isBackendHost && ServerConfig.isSecureOrLoopbackUrl(original.url)) {
             builder.header("Authorization", "Bearer $token")
+            sessionEpochProvider()?.let { epoch ->
+                builder.tag(SessionEpochTag::class.java, SessionEpochTag(epoch))
+            }
         }
 
         return chain.proceed(builder.build())
@@ -48,7 +54,9 @@ object NetworkClient {
     @Volatile
     private var currentBaseUrl: String = DEFAULT_BASE_URL
 
-    val authInterceptor = AuthInterceptor(baseUrlProvider = { currentBaseUrl })
+    val authInterceptor = AuthInterceptor(baseUrlProvider = { currentBaseUrl }).apply {
+        sessionEpochProvider = { sessionStore?.getSessionEpoch() }
+    }
 
     @Volatile
     private var sessionStore: com.musicplayer.android.core.session.SessionManager? = null
@@ -68,6 +76,21 @@ object NetworkClient {
         override fun saveTokens(accessToken: String, refreshToken: String?) {
             authInterceptor.authToken = accessToken
             sessionStore?.updateTokens(accessToken, refreshToken)
+        }
+
+        override fun getSessionEpoch(): Long = sessionStore?.getSessionEpoch() ?: 0L
+
+        override fun saveTokensIfEpochMatches(
+            expectedEpoch: Long,
+            accessToken: String,
+            refreshToken: String?
+        ): Boolean {
+            val store = sessionStore ?: return false
+            val saved = store.updateTokensIfEpochMatches(expectedEpoch, accessToken, refreshToken)
+            if (saved) {
+                authInterceptor.authToken = accessToken
+            }
+            return saved
         }
 
         override fun onRefreshRejected() {
@@ -105,6 +128,10 @@ object NetworkClient {
             authInterceptor.authToken = savedToken
         }
         currentBaseUrl = sessionManager.getBaseUrl()
+    }
+
+    fun clearHttpCache() {
+        runCatching { okHttpClient?.cache?.evictAll() }
     }
 
     fun getOkHttpClient(context: Context? = null): OkHttpClient {

@@ -16,8 +16,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,8 +40,8 @@ fun SimilarTracksDialog(
     viewModel: MainPlayerViewModel,
     onDismiss: () -> Unit
 ) {
-    val similarTracks by viewModel.similarTracks.collectAsState()
-    val isLoading by viewModel.isLoadingSimilarTracks.collectAsState()
+    val similarTracks by viewModel.similarTracks.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoadingSimilarTracks.collectAsStateWithLifecycle()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -267,10 +267,10 @@ fun SimilarTracksDialog(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    itemsIndexed(similarTracks, key = { idx, t -> "${idx}_${t.id}" }) { _, track ->
+                    itemsIndexed(similarTracks, key = { idx, t -> "${idx}_${t.id}" }) { idx, track ->
                         Surface(
                             onClick = {
-                                viewModel.playTrack(track)
+                                viewModel.playQueue(similarTracks, idx)
                                 onDismiss()
                             },
                             shape = RoundedCornerShape(12.dp),
@@ -320,7 +320,7 @@ fun SimilarTracksDialog(
 
                                 IconButton(
                                     onClick = {
-                                        viewModel.playTrack(track)
+                                        viewModel.playQueue(similarTracks, idx)
                                         onDismiss()
                                     },
                                     modifier = Modifier.size(30.dp)

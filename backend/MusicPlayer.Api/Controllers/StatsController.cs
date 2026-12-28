@@ -16,10 +16,12 @@ namespace MusicPlayer.Api.Controllers;
 public class StatsController : ControllerBase
 {
     private readonly AppDbContext _db;
+    private readonly IConfiguration? _configuration;
 
-    public StatsController(AppDbContext db)
+    public StatsController(AppDbContext db, IConfiguration? configuration = null)
     {
         _db = db;
+        _configuration = configuration;
     }
 
     private int? GetCurrentUserId()
@@ -228,47 +230,97 @@ public class StatsController : ControllerBase
     /// Формує аналітичний звіт щодо навантаження та активності користувачів системи за період (день, тиждень, місяць).
     /// </summary>
     [HttpGet("system-report")]
-    [AllowAnonymous]
+    [Authorize]
     [ProducesResponseType(typeof(SystemReportDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> GetSystemReport([FromQuery] string? period = "week")
     {
+        var adminEmailsRaw = _configuration?["Stats:AdminEmails"];
+        var allowedEmails = string.IsNullOrWhiteSpace(adminEmailsRaw)
+            ? Array.Empty<string>()
+            : adminEmailsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        if (allowedEmails.Length == 0)
+        {
+            return Forbid();
+        }
+
+        var currentEmail = User?.FindFirstValue(ClaimTypes.Email);
+        if (string.IsNullOrWhiteSpace(currentEmail) ||
+            !allowedEmails.Contains(currentEmail, StringComparer.OrdinalIgnoreCase))
+        {
+            return Forbid();
+        }
+
         var (startDate, endDate, normalizedPeriod) = ResolvePeriod(period);
+        var periodStart = startDate ?? DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc);
 
-        // 1. Користувачі
-        var totalUsers = await _db.Users.CountAsync();
-        var newUsersInPeriod = await _db.Users
-            .Where(u => startDate == null || u.CreatedAt >= startDate)
-            .CountAsync();
+        // 1. Users (total + new in period in a single query)
+        var userCounts = await _db.Users
+            .AsNoTracking()
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                Total = g.Count(),
+                InPeriod = g.Count(u => startDate == null || u.CreatedAt >= periodStart)
+            })
+            .FirstOrDefaultAsync();
+        var totalUsers = userCounts?.Total ?? 0;
+        var newUsersInPeriod = userCounts?.InPeriod ?? 0;
 
-        // 2. Плейлисти
-        var totalPlaylists = await _db.Playlists.CountAsync();
-        var newPlaylistsInPeriod = await _db.Playlists
-            .Where(p => startDate == null || p.CreatedAt >= startDate)
-            .CountAsync();
+        // 2. Playlists (total + new in period in a single query)
+        var playlistCounts = await _db.Playlists
+            .AsNoTracking()
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                Total = g.Count(),
+                InPeriod = g.Count(p => startDate == null || p.CreatedAt >= periodStart)
+            })
+            .FirstOrDefaultAsync();
+        var totalPlaylists = playlistCounts?.Total ?? 0;
+        var newPlaylistsInPeriod = playlistCounts?.InPeriod ?? 0;
 
-        // 3. Треки у плейлистах
-        var totalPlaylistTracks = await _db.PlaylistTracks.CountAsync();
-        var playlistTracksInPeriod = await _db.PlaylistTracks
-            .Where(t => startDate == null || t.AddedAt >= startDate)
-            .CountAsync();
+        // 3. Playlist tracks grouped by source (total + in period in a single query)
+        var playlistSourceStats = await _db.PlaylistTracks
+            .AsNoTracking()
+            .GroupBy(t => t.Source)
+            .Select(g => new
+            {
+                Source = g.Key,
+                Total = g.Count(),
+                InPeriod = g.Count(t => startDate == null || t.AddedAt >= periodStart)
+            })
+            .ToListAsync();
+        var totalPlaylistTracks = playlistSourceStats.Sum(s => s.Total);
+        var playlistTracksInPeriod = playlistSourceStats.Sum(s => s.InPeriod);
 
-        // 4. Улюблені треки
-        var totalFavorites = await _db.FavoriteTracks.CountAsync();
-        var favoritesInPeriod = await _db.FavoriteTracks
-            .Where(f => startDate == null || f.CreatedAt >= startDate)
-            .CountAsync();
+        // 4. Favorite tracks grouped by source (total + in period in a single query)
+        var favoriteSourceStats = await _db.FavoriteTracks
+            .AsNoTracking()
+            .GroupBy(f => f.Source)
+            .Select(g => new
+            {
+                Source = g.Key,
+                Total = g.Count(),
+                InPeriod = g.Count(f => startDate == null || f.CreatedAt >= periodStart)
+            })
+            .ToListAsync();
+        var totalFavorites = favoriteSourceStats.Sum(s => s.Total);
+        var favoritesInPeriod = favoriteSourceStats.Sum(s => s.InPeriod);
 
-        // 5. Улюблені радіостанції
-        var totalRadios = await _db.FavoriteRadioStations.CountAsync();
+        // 5. Favorite radio stations
+        var totalRadios = await _db.FavoriteRadioStations.AsNoTracking().CountAsync();
 
-        // Топ артисти по системі (за обраний період або загально)
+        // 6. Top artists across platform playlist tracks
         var platformTracksQuery = _db.PlaylistTracks
             .AsNoTracking()
             .Where(t => !string.IsNullOrEmpty(t.Artist));
 
         if (startDate != null)
         {
-            platformTracksQuery = platformTracksQuery.Where(t => t.AddedAt >= startDate);
+            platformTracksQuery = platformTracksQuery.Where(t => t.AddedAt >= periodStart);
         }
 
         var topArtists = await platformTracksQuery
@@ -282,24 +334,32 @@ public class StatsController : ControllerBase
             })
             .ToListAsync();
 
-        // Загальносистемний розподіл джерел
+        // Combined platform source distribution (playlist tracks + favorites)
         var totalTracksCount = totalPlaylistTracks + totalFavorites;
         var sourceDistribution = new List<SourceStatDto>();
 
         if (totalTracksCount > 0)
         {
-            var playlistSourceStats = await _db.PlaylistTracks
-                .AsNoTracking()
-                .GroupBy(t => t.Source)
-                .Select(g => new { Source = g.Key, Count = g.Count() })
-                .ToListAsync();
+            var mergedSources = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
-            sourceDistribution = playlistSourceStats
-                .Select(s => new SourceStatDto
+            foreach (var s in playlistSourceStats)
+            {
+                var key = string.IsNullOrWhiteSpace(s.Source) ? "Other" : s.Source.Trim();
+                mergedSources[key] = mergedSources.GetValueOrDefault(key) + s.Total;
+            }
+
+            foreach (var s in favoriteSourceStats)
+            {
+                var key = string.IsNullOrWhiteSpace(s.Source) ? "Other" : s.Source.Trim();
+                mergedSources[key] = mergedSources.GetValueOrDefault(key) + s.Total;
+            }
+
+            sourceDistribution = mergedSources
+                .Select(kv => new SourceStatDto
                 {
-                    Source = string.IsNullOrWhiteSpace(s.Source) ? "Other" : s.Source,
-                    Count = s.Count,
-                    Percentage = Math.Round((double)s.Count / totalPlaylistTracks * 100.0, 1)
+                    Source = kv.Key,
+                    Count = kv.Value,
+                    Percentage = Math.Round((double)kv.Value / totalTracksCount * 100.0, 1)
                 })
                 .OrderByDescending(s => s.Count)
                 .ToList();
@@ -333,11 +393,8 @@ public class StatsController : ControllerBase
     [HttpGet("overview")]
     [AllowAnonymous]
     [ProducesResponseType(typeof(PublicOverviewDto), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetPublicOverview()
+    public IActionResult GetPublicOverview()
     {
-        var totalPlaylists = await _db.Playlists.CountAsync();
-        var totalTracks = await _db.PlaylistTracks.CountAsync();
-
         var overview = new PublicOverviewDto
         {
             Status = "Online",
@@ -350,8 +407,9 @@ public class StatsController : ControllerBase
                 "Internet Radio",
                 "Local Storage"
             },
-            TotalPublicPlaylistsCount = totalPlaylists,
-            TotalPublicTracksCount = totalTracks
+            // All user playlists are private (no IsPublic flag exists on Playlist)
+            TotalPublicPlaylistsCount = 0,
+            TotalPublicTracksCount = 0
         };
 
         return Ok(overview);
