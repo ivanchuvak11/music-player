@@ -1,5 +1,6 @@
 package com.musicplayer.android.core.audio
 
+import com.musicplayer.android.core.online.CuratedMusicRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

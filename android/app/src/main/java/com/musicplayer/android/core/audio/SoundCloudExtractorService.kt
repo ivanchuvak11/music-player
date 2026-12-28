@@ -3,6 +3,8 @@ package com.musicplayer.android.core.audio
 import android.util.Log
 import androidx.media3.common.MediaItem
 import com.musicplayer.android.core.network.SoundCloudTrackDto
+import com.musicplayer.android.core.online.NewPipeDownloader
+import com.musicplayer.android.core.online.YouTubeExtractorService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
