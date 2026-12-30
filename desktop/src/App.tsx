@@ -1,5 +1,6 @@
 import React, { Suspense, useEffect, useState } from 'react';
 import { isTauriRuntime } from './bridge/tauriBridge';
+import { DesktopUpdateProvider } from './components/DesktopUpdateProvider';
 import { BottomGlassDock } from './components/BottomGlassDock';
 import { IslandPillCard } from './components/IslandPillCard';
 import { IslandWindow } from './components/IslandWindow';
@@ -183,7 +184,7 @@ export const App: React.FC = () => {
   }
   return (
     <PlayerProvider>
-      <AppShell />
+      <DesktopUpdateProvider><AppShell /></DesktopUpdateProvider>
     </PlayerProvider>
   );
 };

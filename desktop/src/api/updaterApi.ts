@@ -1,4 +1,7 @@
-export const DESKTOP_APP_VERSION = '0.1.0';
+import packageJson from '../../package.json' with { type: 'json' };
+import { isTauriRuntime } from '../bridge/tauriBridge.ts';
+
+export const DESKTOP_APP_VERSION = packageJson.version;
 export const GITHUB_REPO = 'ivanchuvak11/music-player';
 export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
 
@@ -10,93 +13,107 @@ export interface DesktopReleaseInfo {
   installerName: string;
   sizeBytes: number;
   releasePageUrl: string;
+  digest: string;
   isNewer: boolean;
 }
-
 interface GitHubAsset {
   name?: string;
   browser_download_url?: string;
   size?: number;
+  digest?: string;
+  state?: string;
 }
-
 interface GitHubRelease {
   tag_name?: string;
   draft?: boolean;
   prerelease?: boolean;
   body?: string;
-  html_url?: string;
   assets?: GitHubAsset[];
 }
 
-function parseSemver(raw: string): [number, number, number] {
-  const clean = raw.replace(/^pc-v/i, '').replace(/^v/i, '').split('-')[0];
-  const parts = clean.split('.').map((n) => parseInt(n, 10) || 0);
-  return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+function parts(version: string): number[] | null {
+  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) return null;
+  const values = version.split('.').map(Number);
+  return values.every(Number.isSafeInteger) ? values : null;
 }
 
-function isSemverNewer(candidate: string, current: string): boolean {
-  const a = parseSemver(candidate);
-  const b = parseSemver(current);
+export function compareVersions(a: string, b: string): number {
+  const left = parts(a);
+  const right = parts(b);
+  if (!left || !right) throw new Error('Некоректний номер версії');
   for (let i = 0; i < 3; i++) {
-    if (a[i] > b[i]) return true;
-    if (a[i] < b[i]) return false;
+    if (left[i] !== right[i]) return left[i] > right[i] ? 1 : -1;
   }
-  return false;
+  return 0;
 }
 
-function sanitizeGitHubUrl(raw: string | undefined): string {
-  if (!raw) return GITHUB_RELEASES_URL;
-  try {
-    const u = new URL(raw);
-    if (
-      u.protocol === 'https:' &&
-      (u.hostname === 'github.com' ||
-        u.hostname === 'objects.githubusercontent.com' ||
-        u.hostname.endsWith('.githubusercontent.com'))
-    ) {
-      return u.toString();
-    }
-  } catch {
-    // ignore invalid URL
+export function selectDesktopRelease(releases: unknown, currentVersion: string): DesktopReleaseInfo | null {
+  if (!Array.isArray(releases) || !parts(currentVersion)) throw new Error('Некоректні дані оновлення');
+  const candidates: DesktopReleaseInfo[] = [];
+  for (const r of releases as GitHubRelease[]) {
+    if (!r || r.draft || r.prerelease || typeof r.tag_name !== 'string' || !r.tag_name.startsWith('pc-v')) continue;
+    const version = r.tag_name.slice(4);
+    if (!parts(version)) continue;
+    const name = `Music.Player.PC_${version}_x64-setup.exe`;
+    const url = `${GITHUB_RELEASES_URL}/download/${r.tag_name}/${name}`;
+    const installer = (Array.isArray(r.assets) ? r.assets : []).find(a =>
+      a?.name === name && a.browser_download_url === url && a.state === 'uploaded' &&
+      Number.isSafeInteger(a.size) && a.size! > 0 && a.size! <= 64 * 1024 * 1024 &&
+      typeof a.digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(a.digest)
+    );
+    if (!installer) continue;
+    candidates.push({
+      tagName: r.tag_name, version, notes: typeof r.body === 'string' ? r.body.trim() : '',
+      installerUrl: url, installerName: name, sizeBytes: installer.size!,
+      releasePageUrl: `${GITHUB_RELEASES_URL}/tag/${r.tag_name}`,
+      digest: installer.digest!, isNewer: compareVersions(version, currentVersion) > 0,
+    });
   }
-  return GITHUB_RELEASES_URL;
+  return candidates.sort((a, b) => compareVersions(b.version, a.version))[0] ?? null;
 }
 
-export async function checkDesktopUpdate(): Promise<DesktopReleaseInfo | null> {
+export async function getCurrentDesktopVersion(): Promise<string> {
+  if (isTauriRuntime()) {
+    const { getVersion } = await import('@tauri-apps/api/app');
+    const version = await getVersion();
+    if (!parts(version)) throw new Error('Не вдалося визначити встановлену версію');
+    return version;
+  }
+  return DESKTOP_APP_VERSION;
+}
+
+export async function checkDesktopUpdate(currentVersion?: string): Promise<DesktopReleaseInfo | null> {
+  const current = currentVersion ?? await getCurrentDesktopVersion();
   const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=40`, {
     headers: { Accept: 'application/vnd.github+json' },
+    signal: AbortSignal.timeout(12000), cache: 'no-store',
   });
-  if (!res.ok) {
-    throw new Error(`GitHub API HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
+  return selectDesktopRelease(await res.json(), current);
+}
+
+export async function installDesktopUpdate(info: DesktopReleaseInfo): Promise<void> {
+  if (!info.isNewer) throw new Error('Оновлення не потрібне');
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('install_desktop_update', { version: info.version });
+  } else {
+    const a = document.createElement('a');
+    a.href = info.installerUrl;
+    a.download = info.installerName;
+    a.rel = 'noopener noreferrer';
+    a.target = '_blank';
+    a.click();
   }
-  const releases = (await res.json()) as GitHubRelease[];
-  const pcRelease = releases.find(
-    (r) => !r.draft && !r.prerelease && typeof r.tag_name === 'string' && r.tag_name.toLowerCase().startsWith('pc-v'),
-  );
-  if (!pcRelease || !pcRelease.tag_name) return null;
+}
 
-  const assets = pcRelease.assets || [];
-  const installer =
-    assets.find((a) => (a.name || '').toLowerCase().endsWith('-setup.exe')) ||
-    assets.find((a) => (a.name || '').toLowerCase().endsWith('.exe')) ||
-    assets.find((a) => (a.name || '').toLowerCase().endsWith('.msi')) ||
-    assets.find((a) => (a.name || '').toLowerCase().endsWith('.zip'));
-
-  const version = pcRelease.tag_name.replace(/^pc-v/i, '');
-  const releasePageUrl = sanitizeGitHubUrl(pcRelease.html_url);
-  return {
-    tagName: pcRelease.tag_name,
-    version,
-    notes: (pcRelease.body || '').trim(),
-    installerUrl: sanitizeGitHubUrl(installer?.browser_download_url || releasePageUrl),
-    installerName: installer?.name || 'Music Player PC',
-    sizeBytes: installer?.size || 0,
-    releasePageUrl,
-    isNewer: isSemverNewer(version, DESKTOP_APP_VERSION),
-  };
+export async function openDesktopReleases(): Promise<void> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('open_desktop_releases');
+  } else window.open(GITHUB_RELEASES_URL, '_blank', 'noopener,noreferrer');
 }
 
 export function formatBytesMb(bytes: number): string {
-  if (!bytes || bytes <= 0) return '';
-  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+  return bytes > 0 ? `${(bytes / (1024 * 1024)).toFixed(1)} МБ` : '';
 }

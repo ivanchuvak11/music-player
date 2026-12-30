@@ -9,13 +9,8 @@ import {
   IconRefresh,
 } from '../components/AppIcons';
 import { getUserStatsSummary } from '../api/musicApi';
-import {
-  checkDesktopUpdate,
-  DESKTOP_APP_VERSION,
-  formatBytesMb,
-  GITHUB_RELEASES_URL,
-  type DesktopReleaseInfo,
-} from '../api/updaterApi';
+import { formatBytesMb, openDesktopReleases } from '../api/updaterApi';
+import { useDesktopUpdate } from '../components/DesktopUpdateProvider';
 import { isLocalLauncherRuntime, isTauriRuntime, resetIslandPositionOnHost } from '../bridge/tauriBridge';
 import { usePlayer } from '../state/PlayerContext';
 import { ACCENT_PRESETS, BACKGROUND_PRESETS, hexToHsv, hsvToHex } from '../theme/appearance';
@@ -68,9 +63,7 @@ export const ProfileView: React.FC = () => {
   const [stats, setStats] = useState<UserStatsSummary | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
 
-  const [updateChecking, setUpdateChecking] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<DesktopReleaseInfo | null>(null);
-  const [updateCheckedOnce, setUpdateCheckedOnce] = useState(false);
+  const { currentVersion, info: updateInfo, checking: updateChecking, checked: updateCheckedOnce, error: updateError, check: handleCheckUpdate, openPrompt } = useDesktopUpdate();
   const [startupEnabled, setStartupEnabled] = useState(false);
   const [startupBusy, setStartupBusy] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -164,25 +157,6 @@ export const ProfileView: React.FC = () => {
     };
   }, [session?.userId, statsPeriod]);
 
-  const handleCheckUpdate = async () => {
-    setUpdateChecking(true);
-    try {
-      const info = await checkDesktopUpdate();
-      setUpdateInfo(info);
-      setUpdateCheckedOnce(true);
-      if (!info) {
-        showToast('ПК-релізів на GitHub ще немає.');
-      } else if (info.isNewer) {
-        showToast(`Доступна нова версія v${info.version}!`);
-      } else {
-        showToast(`У тебе остання версія (v${DESKTOP_APP_VERSION})`);
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Не вдалося перевірити оновлення');
-    } finally {
-      setUpdateChecking(false);
-    }
-  };
 
   useEffect(() => {
     if (!recordingBind) return;
@@ -704,26 +678,23 @@ export const ProfileView: React.FC = () => {
           <div>
             <h2 style={{ fontSize: 17, fontWeight: 800 }}>Оновлення ПК-версії (GitHub Releases)</h2>
             <p style={{ fontSize: 12.5, color: 'var(--text2)', marginTop: 2 }}>
-              Поточна версія: <span className="tabular" style={{ fontFamily: 'var(--font-mono)', color: 'var(--text)' }}>v{DESKTOP_APP_VERSION}</span>
+              Поточна версія: <span className="tabular" style={{ fontFamily: 'var(--font-mono)', color: 'var(--text)' }}>v{currentVersion}</span>
               {' • '}Оновлення шукаються за тегом <code style={{ fontFamily: 'var(--font-mono)' }}>pc-v*</code> (не заважають Android APK)
             </p>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <a
-              href={GITHUB_RELEASES_URL}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button type="button" onClick={() => void openDesktopReleases().catch(() => showToast("Не вдалося відкрити сторінку релізів"))}
               className="cta-secondary"
               style={{ height: 36, fontSize: 12.5, textDecoration: 'none' }}
             >
               <IconExternalLink size={14} />
               <span>Сторінка релізів</span>
-            </a>
+            </button>
             <button
               className="cta-primary"
               style={{ height: 36, fontSize: 12.5, minWidth: 185, justifyContent: 'center' }}
               disabled={updateChecking}
-              onClick={() => void handleCheckUpdate()}
+              onClick={() => void handleCheckUpdate(true)}
             >
               {updateChecking ? <span className="spinner" /> : <IconRefresh size={14} />}
               <span>{updateChecking ? 'Перевірка...' : 'Перевірити оновлення'}</span>
@@ -756,19 +727,17 @@ export const ProfileView: React.FC = () => {
                 {updateInfo.sizeBytes ? ` • ${formatBytesMb(updateInfo.sizeBytes)}` : ''}
               </div>
             </div>
-            <a
-              href={updateInfo.installerUrl}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button type="button" onClick={openPrompt} disabled={!updateInfo.isNewer}
               className="cta-primary"
               style={{ height: 36, fontSize: 12.5, textDecoration: 'none' }}
             >
               <IconDownload size={14} />
-              <span>Завантажити інсталятор</span>
-            </a>
+              <span>{updateInfo.isNewer ? "Встановити оновлення" : "Актуальна версія"}</span>
+            </button>
           </div>
         )}
 
+        {updateError && <div role="alert" style={{ color: "var(--accent)" }}>{updateError}</div>}
         {updateCheckedOnce && !updateInfo && (
           <div style={{ fontSize: 12.5, color: 'var(--text2)' }}>
             Поки немає опублікованих релізів із тегом <code style={{ fontFamily: 'var(--font-mono)' }}>pc-v*</code>.
