@@ -3,6 +3,7 @@ package com.musicplayer.android.core.audio
 import com.musicplayer.android.core.network.YouTubeTrackDto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.musicplayer.android.core.search.mergeYouTubeSearchResults
@@ -24,7 +25,7 @@ class YouTubeSearchRankingTest {
     }
 
     @Test
-    fun mergeRanksMatchesAndDeduplicatesIdsAndNormalizedMetadata() {
+    fun mergeKeepsProviderOrderAndOnlyDeduplicatesIdenticalIds() {
         val primary = listOf(
             track("unrelated", "Completely Different", "Someone"),
             track("same-id", "Béliever!", "Imagine Dragons"),
@@ -32,16 +33,20 @@ class YouTubeSearchRankingTest {
         )
         val supplemental = listOf(
             track("same-id", "Believer", "Imagine Dragons"),
+            track("SAME-ID", "Béliever!", "Imagine Dragons"),
             track("same-song", "Believer", "Imagine Dragons"),
             track("direct-prefix", "Believer Live", "Imagine Dragons")
         )
 
-        val merged = mergeYouTubeSearchResults("Believer", primary, supplemental, 10)
+        val merged = mergeYouTubeSearchResults(primary, supplemental, 10)
 
         assertEquals(
-            listOf("same-id", "server-prefix", "direct-prefix", "unrelated"),
+            listOf("unrelated", "same-id", "server-prefix", "SAME-ID", "same-song", "direct-prefix"),
             merged.map(YouTubeTrackDto::externalId)
         )
+        assertSame(primary[1], merged[1])
+        assertEquals(primary.take(2), mergeYouTubeSearchResults(primary, supplemental, 2))
+        assertTrue(mergeYouTubeSearchResults(primary, supplemental, 0).isEmpty())
     }
 
     private fun track(id: String, title: String, artist: String) = YouTubeTrackDto(

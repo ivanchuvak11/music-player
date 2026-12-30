@@ -16,7 +16,7 @@ import com.musicplayer.android.core.audio.PlayerControllerImpl
 import com.musicplayer.android.core.audio.RadioCatalog
 import com.musicplayer.android.core.audio.areTrackIdsEqual
 import com.musicplayer.android.core.search.mergeYouTubeSearchResults
-import com.musicplayer.android.core.search.shouldSupplementYouTubeSearch
+import com.musicplayer.android.core.search.SearchSuggestionService
 import com.musicplayer.android.core.audio.toAudioTrack
 import com.musicplayer.android.core.database.AppDatabase
 import com.musicplayer.android.core.database.CachedTrackEntity
@@ -35,8 +35,10 @@ import com.musicplayer.android.core.network.RefreshTokenRequestDto
 import com.musicplayer.android.core.network.RegisterRequestDto
 import com.musicplayer.android.core.network.YouTubeTrackDto
 import com.musicplayer.android.core.session.SessionManager
-import com.musicplayer.android.core.audio.calculateSearchRelevanceScore
-import com.musicplayer.android.core.audio.searchDeduplicationKey
+import com.musicplayer.android.SearchSourceFilter
+import com.musicplayer.android.core.audio.UnplayableTrackRegistry
+import com.musicplayer.android.core.network.MusicSourceError
+import com.musicplayer.android.core.network.httpCodeToMusicError
 import com.musicplayer.android.data.managers.OnlinePlaylistsManager
 import com.musicplayer.android.data.managers.LibrarySyncManager
 import com.musicplayer.android.data.managers.LyricsManager
@@ -55,8 +57,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -64,17 +68,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-
-/**
- * Encapsulates fully ranked and deduplicated search results computed on background Dispatchers.Default.
- * Zero scoring or filtering work occurs on the Main UI thread.
- */
-data class SearchUiResults(
-    val query: String = "",
-    val localTracks: List<AudioTrack> = emptyList(),
-    val cachedTracks: List<AudioTrack> = emptyList(),
-    val onlineResults: List<AudioTrack> = emptyList()
-)
 
 /**
  * Main ViewModel exposing player state, local tracks, playlists, radio stations,
@@ -118,16 +111,9 @@ class MainPlayerViewModel(
     private val _localTracks = MutableStateFlow<List<AudioTrack>>(emptyList())
     val localTracks: StateFlow<List<AudioTrack>> = _localTracks.asStateFlow()
 
-    // YouTube Music online tracks
-    private val _searchedYouTubeTracks = MutableStateFlow<List<YouTubeTrackDto>>(emptyList())
-    val searchedYouTubeTracks: StateFlow<List<YouTubeTrackDto>> = _searchedYouTubeTracks.asStateFlow()
-
     // Unified Trending / Popular online tracks (YouTube, Audius, SoundCloud)
     private val _trendingOnlineTracks = MutableStateFlow<List<AudioTrack>>(emptyList())
     val trendingOnlineTracks: StateFlow<List<AudioTrack>> = _trendingOnlineTracks.asStateFlow()
-
-    private val _onlineSearchError = MutableStateFlow<String?>(null)
-    val onlineSearchError: StateFlow<String?> = _onlineSearchError.asStateFlow()
 
     private val sessionGeneration = java.util.concurrent.atomic.AtomicInteger(0)
     private val accountStateMutex = Mutex()
@@ -150,11 +136,15 @@ class MainPlayerViewModel(
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     // Physically downloaded tracks verified off the Main thread (avoids File.exists() in Compose)
-    val downloadedTracks: StateFlow<List<CachedTrackEntity>> = db.cachedTrackDao()
+    private val verifiedDownloads: StateFlow<List<CachedTrackEntity>?> = db.cachedTrackDao()
         .getAllCachedTracks()
         .map { entries -> entries.filter { it.hasValidDownloadedFile() } }
         .flowOn(Dispatchers.IO)
         .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Lazily, null)
+
+    val downloadedTracks: StateFlow<List<CachedTrackEntity>> = verifiedDownloads
+        .filterNotNull()
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     // Tracks physically downloaded onto device storage (excludes search/suggestion metadata rows)
@@ -203,29 +193,12 @@ class MainPlayerViewModel(
     private val _authStatusMessage = MutableStateFlow<String?>(null)
     val authStatusMessage: StateFlow<String?> = _authStatusMessage.asStateFlow()
 
-    private val _isLoading = MutableStateFlow(false)
-    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
-
     private val playHistoryMutex = Mutex()
     private var validateSessionJob: Job? = null
     private var loadBackendDataJob: Job? = null
     private var coverBackfillJob: Job? = null
-    private var youtubeSearchJob: Job? = null
     private var lastPositionSaveTimeMs = 0L
     private var lastSavedQueueSignature: String? = null
-
-    // ─── Unified multi-source search state (ТЗ Section 3) ─────────────────────
-    private val _unifiedSearchResults = MutableStateFlow<List<com.musicplayer.android.core.audio.UnifiedTrack>>(emptyList())
-    val unifiedSearchResults: StateFlow<List<com.musicplayer.android.core.audio.UnifiedTrack>> = _unifiedSearchResults.asStateFlow()
-
-    private val _unifiedSearchErrors = MutableStateFlow<Map<String, String>>(emptyMap())
-    val unifiedSearchErrors: StateFlow<Map<String, String>> = _unifiedSearchErrors.asStateFlow()
-
-    private val _isUnifiedSearchOffline = MutableStateFlow(false)
-    val isUnifiedSearchOffline: StateFlow<Boolean> = _isUnifiedSearchOffline.asStateFlow()
-
-    private var unifiedSearchJob: Job? = null
-    private var onlineMergeJob: Job? = null
 
     @Volatile
     private var musicSearchUseCaseCache: com.musicplayer.android.core.search.MusicSearchUseCase? = null
@@ -238,22 +211,29 @@ class MainPlayerViewModel(
         ).also { musicSearchUseCaseCache = it }
     }
 
-    // ─── High-performance Background Search Pipeline ──────────────────────────
-    private val _searchQuery = MutableStateFlow("")
-    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+    // Wait for a verified Room emission, including on a cold start. Reuse the projection while typing.
+    private val searchSession = SearchSession(
+        scope = viewModelScope,
+        local = localTracks,
+        downloads = verifiedDownloads
+            .filterNotNull()
+            .map { rows -> rows.map { it.toAudioTrack() } }
+            .flowOn(Dispatchers.Default)
+            .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5000L, replayExpirationMillis = 0L), replay = 1),
+        youtube = ::queryYouTube,
+        soundcloud = ::querySoundCloud,
+        suggest = SearchSuggestionService::getSuggestions
+    )
+    val searchUiResults: StateFlow<SearchUiResults> = searchSession.results
 
-    private val _searchUiResults = MutableStateFlow(SearchUiResults())
-    val searchUiResults: StateFlow<SearchUiResults> = _searchUiResults.asStateFlow()
-
-    private val _searchSuggestions = MutableStateFlow<List<String>>(emptyList())
-    val searchSuggestions: StateFlow<List<String>> = _searchSuggestions.asStateFlow()
+    // Keep the existing YouTube playback entry point supplied with the original provider cards.
+    private val _searchedYouTubeTracks = searchUiResults
+        .map { it.pages[SearchSection.YOUTUBE]?.youtubeCards.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val searchedYouTubeTracks: StateFlow<List<YouTubeTrackDto>> = _searchedYouTubeTracks
 
     private val _searchHistory = MutableStateFlow(sessionManager.getSearchHistory())
     val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
-
-    private var searchPipelineJob: Job? = null
-    private var suggestionJob: Job? = null
-    // ──────────────────────────────────────────────────────────────────────────
 
     // ─── Autoplay (Smart Queue Extension) ─────────────────────────────────────
     private val _autoplayEnabled = MutableStateFlow(sessionManager.getAutoplayEnabled())
@@ -407,19 +387,7 @@ class MainPlayerViewModel(
                 _similarTracks.update { list ->
                     list.filterNot { com.musicplayer.android.core.audio.UnplayableTrackRegistry.isUnplayable(it.id) }
                 }
-                _searchUiResults.update { res ->
-                    val filteredOnline = res.onlineResults.filterNot {
-                        com.musicplayer.android.core.audio.UnplayableTrackRegistry.isUnplayable(it.id)
-                    }
-                    val filteredLocal = res.localTracks.filterNot {
-                        com.musicplayer.android.core.audio.UnplayableTrackRegistry.isUnplayable(it.id)
-                    }
-                    if (filteredOnline.size == res.onlineResults.size && filteredLocal.size == res.localTracks.size) {
-                        res
-                    } else {
-                        res.copy(onlineResults = filteredOnline, localTracks = filteredLocal)
-                    }
-                }
+                searchSession.pruneUnplayable { id -> UnplayableTrackRegistry.isUnplayable(id) }
                 onlinePlaylistsManager.pruneUnplayable { id ->
                     com.musicplayer.android.core.audio.UnplayableTrackRegistry.isUnplayable(id)
                 }
@@ -1309,68 +1277,44 @@ class MainPlayerViewModel(
         }
     }
 
-    /**
-     * Fix #25: Debounced Jamendo search (400ms delay) to prevent hammering the network.
-     */
-    private fun notifyOnlineSearchError(e: Throwable) {
-        if (e is CancellationException) return
-        val url = sessionManager.getBaseUrl()
-        _onlineSearchError.value = "Сервер недоступний ($url). Перевірте підключення до бекенду або адресу в Налаштуваннях."
-    }
-
-
-    fun searchYouTube(query: String, limit: Int = 20) {
-        youtubeSearchJob?.cancel()
-        _onlineSearchError.value = null
-        if (query.isBlank()) {
-            _searchedYouTubeTracks.value = emptyList()
-            refreshOnlineSearchResults("")
-            return
-        }
-        youtubeSearchJob = viewModelScope.launch(Dispatchers.Default) {
-            delay(350L)
+    private suspend fun queryYouTube(
+        query: String,
+        showPrimary: suspend (SearchBatch) -> Unit
+    ): SearchBatch = kotlinx.coroutines.coroutineScope {
+        val limit = 20
+        val baseUrl = getBaseUrl()
+        suspend fun attempt(load: suspend () -> List<YouTubeTrackDto>): Result<List<YouTubeTrackDto>> =
             try {
-                // 1. Client-side NewPipe extractor runs concurrently on device network (~0.8s)
-                val newPipeDeferred = async(Dispatchers.IO) {
-                    com.musicplayer.android.core.online.YouTubeExtractorService.search(query.trim(), limit)
-                }
-
-                // 2. Fast-timeout backend probe (fails in 2.5s if server unreachable, never hangs!)
-                val backendDeferred = async(Dispatchers.IO) {
-                    try {
-                        withTimeoutOrNull(2500L) {
-                            val response = apiService.searchYouTubeTracks(query.trim(), limit)
-                            if (response.isSuccessful) response.body().orEmpty() else emptyList()
-                        } ?: emptyList()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        emptyList()
-                    }
-                }
-
-                val supplementalTracks = newPipeDeferred.await()
-                val primaryTracks = backendDeferred.await()
-                currentCoroutineContext().ensureActive()
-
-                val tracks = mergeYouTubeSearchResults(query, primaryTracks, supplementalTracks, limit)
-                currentCoroutineContext().ensureActive()
-
-                _searchedYouTubeTracks.value = tracks
-                if (tracks.isNotEmpty()) {
-                    _onlineSearchError.value = null
-                }
-                refreshOnlineSearchResults(query.trim())
+                Result.success(load())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                e.printStackTrace()
-                _searchedYouTubeTracks.value = emptyList()
-                notifyOnlineSearchError(e)
+                Result.failure(e)
             }
-        }
-    }
 
+        val supplemental = async(Dispatchers.IO) {
+            attempt { com.musicplayer.android.core.online.YouTubeExtractorService.search(query, limit) }
+        }
+        val primary = attempt {
+            val response = withTimeoutOrNull(2500L) { apiService.searchYouTubeTracks(query, limit) }
+                ?: throw MusicSourceError.Timeout("youtube")
+            if (!response.isSuccessful) throw httpCodeToMusicError(response.code(), "youtube")
+            response.body().orEmpty()
+        }
+        fun displayable(cards: List<YouTubeTrackDto>) = cards.map { AudioTrack.fromYouTube(it, baseUrl) }
+            .filter { UnplayableTrackRegistry.isTrackDisplayable(it) }
+        val first = mergeYouTubeSearchResults(primary.getOrNull().orEmpty(), emptyList(), limit)
+        val visible = displayable(first)
+        if (visible.isNotEmpty() && !supplemental.isCompleted) showPrimary(SearchBatch(visible, first))
+        val extra = supplemental.await()
+        currentCoroutineContext().ensureActive()
+        val cards = mergeYouTubeSearchResults(first, extra.getOrNull().orEmpty(), limit)
+        if (cards.isEmpty()) (primary.exceptionOrNull() ?: extra.exceptionOrNull())?.let { throw it }
+        SearchBatch(
+            tracks = visible + displayable(cards.drop(first.size)),
+            youtubeCards = cards
+        )
+    }
 
     fun loadTrendingOnlineTracks() {
         viewModelScope.launch {
@@ -1432,57 +1376,17 @@ class MainPlayerViewModel(
         }
     }
 
-    /**
-     * Unified multi-source search (ТЗ Section 3).
-     * Queries SoundCloud, Audius and Jamendo in parallel with 400ms debounce.
-     * Merges results in order SC → Audius → Jamendo, deduplicates by source+externalId.
-     * Per-source errors do NOT block other sources.
-     * On offline: returns Room-cached tracks instead.
-     */
-    fun searchAllSources(query: String, limit: Int = 20) {
-        unifiedSearchJob?.cancel()
-        if (!com.musicplayer.android.core.audio.hasSearchableQueryContent(query)) {
-            _unifiedSearchResults.value = emptyList()
-            _unifiedSearchErrors.value = emptyMap()
-            _isUnifiedSearchOffline.value = false
-            _isLoading.value = false
-            refreshOnlineSearchResults("")
-            return
-        }
-        _unifiedSearchErrors.value = emptyMap()
-        _isUnifiedSearchOffline.value = false
-        unifiedSearchJob = viewModelScope.launch(Dispatchers.Default) {
-            delay(350L)
-            _isLoading.value = true
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    getMusicSearchUseCase().search(
-                        query = query,
-                        limit = limit,
-                        backendBaseUrl = sessionManager.getBaseUrl()
-                    )
-                }
-                _unifiedSearchResults.value = result.tracks
-                _unifiedSearchErrors.value = result.errors.mapValues { it.value.message.orEmpty() }
-                _isUnifiedSearchOffline.value = result.isOfflineFallback
-                refreshOnlineSearchResults(query.trim())
-
-                if (result.allSourcesFailed) {
-                    android.util.Log.w("MainPlayerViewModel", "Search sources failed for query: '$query'")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.e("MainPlayerViewModel", "searchAllSources error: ${e.message}", e)
-                _unifiedSearchErrors.value = mapOf("all" to (e.message ?: "Unknown error"))
-            } finally {
-                if (unifiedSearchJob === currentCoroutineContext()[Job]) {
-                    _isLoading.value = false
-                }
-            }
-        }
+    private suspend fun querySoundCloud(query: String): SearchBatch {
+        val baseUrl = sessionManager.getBaseUrl()
+        val result = getMusicSearchUseCase().search(query, limit = 20, backendBaseUrl = baseUrl)
+        currentCoroutineContext().ensureActive()
+        if (result.isOfflineFallback) throw MusicSourceError.NoNetwork("soundcloud")
+        if (!result.hasResults) result.errors.values.firstOrNull()?.let { throw it }
+        val tracks = result.tracks.filter { it.source == com.musicplayer.android.core.audio.TrackSource.SOUNDCLOUD }
+            .map { it.toAudioTrack(baseUrl) }
+            .filter { UnplayableTrackRegistry.isTrackDisplayable(it) }
+        return SearchBatch(tracks)
     }
-
 
     fun saveSearchToHistory(query: String) {
         val clean = query.trim()
@@ -1500,121 +1404,11 @@ class MainPlayerViewModel(
         _searchHistory.value = emptyList()
     }
 
-    /**
-     * Updates unified search query and performs lightning-fast background filtering
-     * on Dispatchers.Default. Zero UI thread work ensures 120 FPS typing.
-     */
-    fun updateSearchQuery(query: String) {
-        val q = query.trim()
-        _searchQuery.value = q
-        if (!com.musicplayer.android.core.audio.hasSearchableQueryContent(q)) {
-            searchPipelineJob?.cancel()
-            suggestionJob?.cancel()
-            youtubeSearchJob?.cancel()
-            unifiedSearchJob?.cancel()
-            onlineMergeJob?.cancel()
-            _isLoading.value = false
-            _searchSuggestions.value = emptyList()
-            _searchedYouTubeTracks.value = emptyList()
-            _unifiedSearchResults.value = emptyList()
-            _searchUiResults.value = SearchUiResults(query = if (q.isBlank()) "" else q)
-            return
-        }
-
-        // Clear stale online results immediately so cross-query / offline results never mix
-        youtubeSearchJob?.cancel()
-        unifiedSearchJob?.cancel()
-        onlineMergeJob?.cancel()
-        _searchedYouTubeTracks.value = emptyList()
-        _unifiedSearchResults.value = emptyList()
-        _searchUiResults.value = _searchUiResults.value.copy(onlineResults = emptyList())
-
-        // Real-time suggestions from Google/YouTube Suggest API (~50ms)
-        suggestionJob?.cancel()
-        suggestionJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(100L)
-            val suggestions = com.musicplayer.android.core.search.SearchSuggestionService.getSuggestions(q)
-            if (_searchQuery.value == q) {
-                _searchSuggestions.value = suggestions
-            }
-        }
-
-        searchPipelineJob?.cancel()
-        searchPipelineJob = viewModelScope.launch(Dispatchers.Default) {
-            // Instant local and cached tracks relevance filtering on Dispatchers.Default
-            val loc = _localTracks.value
-                .map { it to it.calculateSearchRelevanceScore(q) }
-                .filter { it.second >= 0 }
-                .sortedByDescending { it.second }
-                .map { it.first }
-
-            val cac = cachedTracks.value
-                .filter { it.hasValidDownloadedFile() }
-                .map { it.toAudioTrack() }
-                .map { it to it.calculateSearchRelevanceScore(q) }
-                .filter { it.second >= 0 }
-                .sortedByDescending { it.second }
-                .map { it.first }
-
-            if (_searchQuery.value != q) return@launch
-            _searchUiResults.value = _searchUiResults.value.copy(
-                query = q,
-                localTracks = loc,
-                cachedTracks = cac
-            )
-
-            // Trigger debounced online searches concurrently
-            if (isOnline.value) {
-                searchYouTube(q)
-                searchAllSources(q)
-            }
-        }
+    fun updateSearchQuery(query: String, filter: SearchSourceFilter) {
+        searchSession.update(query, filter, isOnline.value)
     }
 
-    private fun refreshOnlineSearchResults(query: String) {
-        onlineMergeJob?.cancel()
-        if (query.isBlank()) {
-            _searchUiResults.value = _searchUiResults.value.copy(onlineResults = emptyList())
-            return
-        }
-        val currentYt = _searchedYouTubeTracks.value
-        val currentUnified = _unifiedSearchResults.value
-        val baseUrl = getBaseUrl()
-
-        onlineMergeJob = viewModelScope.launch(Dispatchers.Default) {
-            val rawOnline = (currentYt.map { AudioTrack.fromYouTube(it, baseUrl) } +
-                currentUnified.map { it.toAudioTrack(baseUrl) })
-                .filter { com.musicplayer.android.core.audio.UnplayableTrackRegistry.isTrackDisplayable(it) }
-
-            val onl = rawOnline.withIndex()
-                .map { indexed ->
-                    val rawScore = indexed.value.calculateSearchRelevanceScore(query)
-                    // If exact/strong title/artist match, give high score.
-                    // Otherwise, preserve natural YouTube AI streaming order so thematic/genre songs remain at top.
-                    val effectiveScore = if (rawScore >= 250) rawScore else (150 - indexed.index.coerceAtMost(100))
-                    Triple(
-                        indexed.value,
-                        effectiveScore,
-                        indexed.index
-                    )
-                }
-                .sortedWith(
-                    compareByDescending<Triple<AudioTrack, Int, Int>> { it.second }
-                        .thenBy { it.third }
-                )
-                .distinctBy { result ->
-                    result.first.searchDeduplicationKey().ifBlank { "id:${result.first.id}" }
-                }
-                .map { it.first }
-
-            if (_searchQuery.value != query) return@launch
-            _searchUiResults.value = _searchUiResults.value.copy(
-                onlineResults = onl
-            )
-            val upcomingIds = onl.take(3).map { it.id }.filter { it.startsWith("youtube_") || it.contains("youtu") }
-            com.musicplayer.android.core.online.YouTubeExtractorService.prefetchNextTracks(upcomingIds)
-        }
-    }
+    fun retrySearch(epoch: Long) = searchSession.retry(epoch)
 
     // ─── Playlists & Favorites (delegated to LibrarySyncManager) ──────────
     fun loadPlaylists() = librarySyncManager.loadPlaylists()

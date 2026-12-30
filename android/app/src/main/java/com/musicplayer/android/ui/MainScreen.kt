@@ -97,7 +97,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -134,7 +136,6 @@ import com.musicplayer.android.sortedByOrder
 import com.musicplayer.android.ui.components.*
 import com.musicplayer.android.ui.screens.*
 import com.musicplayer.android.ui.theme.*
-import com.musicplayer.android.core.viewmodel.SearchUiResults
 import com.musicplayer.android.core.database.PlayHistoryEntity
 import com.musicplayer.android.core.online.CuratedPlaylist
 import com.musicplayer.android.core.online.ExternalPlaylistSource
@@ -192,11 +193,9 @@ fun AppShell() {
     val localTracks by viewModel.localTracks.collectAsStateWithLifecycle()
     val trendingOnlineTracks by viewModel.trendingOnlineTracks.collectAsStateWithLifecycle()
     val searchUiResults by viewModel.searchUiResults.collectAsStateWithLifecycle()
-    val searchSuggestions by viewModel.searchSuggestions.collectAsStateWithLifecycle()
     val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val authStatus by viewModel.authStatusMessage.collectAsStateWithLifecycle()
-    val onlineSearchError by viewModel.onlineSearchError.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
 
     val audioEffectsState by viewModel.audioEffectsState.collectAsStateWithLifecycle()
@@ -260,7 +259,8 @@ fun AppShell() {
     var pendingDeletePlaylist by remember { mutableStateOf<LocalPlaylistEntity?>(null) }
 
     // Search and Selection States
-    var unifiedSearchQuery by rememberSaveable { mutableStateOf("") }
+    var searchInput by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    val unifiedSearchQuery = searchInput.text
     var isSearchExpanded by rememberSaveable { mutableStateOf(false) }
     var searchSourceFilter by rememberSaveable { mutableStateOf(SearchSourceFilter.ALL) }
     var isMultiSelectMode by remember { mutableStateOf(false) }
@@ -382,9 +382,19 @@ fun AppShell() {
         }
     }
 
-    // High-performance background search pipeline (computed on Dispatchers.Default, zero UI freeze)
-    LaunchedEffect(unifiedSearchQuery, isOnline) {
-        viewModel.updateSearchQuery(unifiedSearchQuery)
+    // Invalidate the previous epoch synchronously in the input handler, before the next frame.
+    fun changeSearchInput(value: TextFieldValue, filter: SearchSourceFilter = searchSourceFilter) {
+        searchInput = value
+        searchSourceFilter = filter
+        viewModel.updateSearchQuery(if (value.composition == null) value.text else "", filter)
+    }
+
+    fun changeSearch(query: String) {
+        changeSearchInput(TextFieldValue(query, TextRange(query.length)))
+    }
+
+    LaunchedEffect(isOnline) {
+        viewModel.updateSearchQuery(if (searchInput.composition == null) searchInput.text else "", searchSourceFilter)
     }
 
     // Permission launcher
@@ -595,8 +605,7 @@ fun AppShell() {
     }
 
     BackHandler(enabled = unifiedSearchQuery.isNotEmpty() || isSearchExpanded) {
-        unifiedSearchQuery = ""
-        searchSourceFilter = SearchSourceFilter.ALL
+        changeSearch("")
         isSearchExpanded = false
         keyboardController?.hide()
         focusManager.clearFocus()
@@ -628,13 +637,11 @@ fun AppShell() {
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 // MAIN CONTENT BY SELECTED TAB OR SEARCH
-            if (unifiedSearchQuery.isNotBlank()) {
+            if (isSearchExpanded || unifiedSearchQuery.isNotBlank()) {
                 SearchScreen(
                     unifiedSearchQuery = unifiedSearchQuery,
                     searchUiResults = searchUiResults,
-                    searchSuggestions = searchSuggestions,
                     searchSourceFilter = searchSourceFilter,
-                    onlineSearchError = onlineSearchError,
                     currentOrRememberedTrack = currentOrRememberedTrack,
                     isPlaybackPlaying = isPlaybackPlaying,
                     favoriteTrackIds = favoriteTrackIds,
@@ -643,8 +650,8 @@ fun AppShell() {
                     keyboardController = keyboardController,
                     focusManager = focusManager,
                     viewModel = viewModel,
-                    onSearchSourceFilterChange = { searchSourceFilter = it },
-                    onQueryChange = { unifiedSearchQuery = it },
+                    onSearchSourceFilterChange = { changeSearchInput(searchInput, it) },
+                    onQueryChange = { changeSearch(it) },
                     onOpenExternalPlaylists = { showExternalPlaylistsDialog = true },
                     onOpenNowPlaying = { showNowPlayingSheet = true },
                     onAddTrackToPlaylist = { track -> tracksToAddToPlaylist = listOf(track) },
@@ -822,9 +829,7 @@ fun AppShell() {
                     onSearchToggleClick = if (currentTab == NavigationTab.PROFILE) null else {
                         {
                             if (isSearchExpanded || unifiedSearchQuery.isNotBlank()) {
-                                unifiedSearchQuery = ""
-                                searchSourceFilter = SearchSourceFilter.ALL
-                                viewModel.searchYouTube("")
+                                changeSearch("")
                                 isSearchExpanded = false
                                 keyboardController?.hide()
                                 focusManager.clearFocus()
@@ -842,8 +847,8 @@ fun AppShell() {
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
-                            value = unifiedSearchQuery,
-                            onValueChange = { unifiedSearchQuery = it },
+                            value = searchInput,
+                            onValueChange = { changeSearchInput(it) },
                             placeholder = {
                                 Text(
                                     stringResource(R.string.search_placeholder),
@@ -860,6 +865,7 @@ fun AppShell() {
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(
                                 onSearch = {
+                                    if (searchInput.composition != null) return@KeyboardActions
                                     val trimmed = unifiedSearchQuery.trim()
                                     if (trimmed.isNotBlank()) {
                                         viewModel.saveSearchToHistory(trimmed)
@@ -878,9 +884,7 @@ fun AppShell() {
                             },
                             trailingIcon = {
                                 IconButton(onClick = {
-                                    unifiedSearchQuery = ""
-                                    searchSourceFilter = SearchSourceFilter.ALL
-                                    viewModel.searchYouTube("")
+                                    changeSearch("")
                                     isSearchExpanded = false
                                     keyboardController?.hide()
                                     focusManager.clearFocus()
@@ -963,9 +967,8 @@ fun AppShell() {
                                                         modifier = Modifier
                                                             .clip(RoundedCornerShape(6.dp))
                                                             .clickable {
-                                                                unifiedSearchQuery = historyItem
+                                                                changeSearch(historyItem)
                                                                 viewModel.saveSearchToHistory(historyItem)
-                                                                viewModel.updateSearchQuery(historyItem)
                                                             }
                                                             .padding(top = 2.dp, bottom = 2.dp, end = 4.dp)
                                                     ) {
@@ -1030,8 +1033,7 @@ fun AppShell() {
                 selectedTab = currentTab,
                 onTabSelected = {
                     currentTab = it
-                    unifiedSearchQuery = ""
-                    searchSourceFilter = SearchSourceFilter.ALL
+                    changeSearch("")
                     isSearchExpanded = false
                     keyboardController?.hide()
                     focusManager.clearFocus()

@@ -6,9 +6,9 @@ import type {
   UserPlaylist,
   UserStatsSummary,
 } from '../types/music';
-import { apiFetch, saveAuthSession } from './client';
+import { ApiHttpError, apiFetch, saveAuthSession } from './client.ts';
 
-import { buildSearchIntent, type SearchIntent } from '../utils/smartSearch';
+import { buildSearchIntent, passesSongsOnly, type SearchIntent } from '../utils/smartSearch.ts';
 
 interface RawYouTubeTrack {
   source?: string;
@@ -143,9 +143,32 @@ export async function checkHealth(): Promise<boolean> {
   }
 }
 
-export async function searchYouTube(q: string, limit = 16): Promise<UnifiedTrack[]> {
-  const rows = await apiFetch<RawYouTubeTrack[]>(`/api/youtube/search?q=${encodeURIComponent(q)}&limit=${limit}`);
-  return (rows || []).map(mapYouTubeTrack);
+// Validate only interactive searches. Discovery and the radio browser keep their existing API.
+type SearchRow = Partial<RawYouTubeTrack & Pick<RadioStation, 'stationId' | 'name' | 'logoUrl'>>;
+
+async function searchRows<T extends SearchRow>(path: string, signal?: AbortSignal): Promise<T[]> {
+  const rows = await apiFetch<T[]>(path, { signal });
+  if (signal) {
+    if (!Array.isArray(rows)) throw new SyntaxError('Invalid search response');
+    const radio = path.startsWith('/api/radio/');
+    for (const row of rows) {
+      const id = radio ? row?.stationId : row?.externalId;
+      const title = radio ? row?.name : row?.title;
+      if (typeof id !== 'string' || !id.trim() || typeof title !== 'string' || !title.trim() ||
+          (row.artist != null && typeof row.artist !== 'string') ||
+          (row.artworkUrl != null && typeof row.artworkUrl !== 'string') ||
+          (row.logoUrl != null && typeof row.logoUrl !== 'string') ||
+          (row.durationMs != null && !Number.isFinite(row.durationMs))) {
+        throw new SyntaxError('Invalid search item');
+      }
+    }
+  }
+  return rows || [];
+}
+
+export async function searchYouTube(q: string, limit = 16, signal?: AbortSignal): Promise<UnifiedTrack[]> {
+  const rows = await searchRows<RawYouTubeTrack>(`/api/youtube/search?q=${encodeURIComponent(q)}&limit=${limit}`, signal);
+  return rows.map(mapYouTubeTrack);
 }
 
 interface RawAudiusTrack {
@@ -171,9 +194,9 @@ export function mapAudiusTrack(raw: RawAudiusTrack): UnifiedTrack {
   };
 }
 
-export async function searchSoundCloud(q: string, limit = 16): Promise<UnifiedTrack[]> {
-  const rows = await apiFetch<RawSoundCloudTrack[]>(`/api/soundcloud/search?q=${encodeURIComponent(q)}&limit=${limit}`);
-  return (rows || []).map(mapSoundCloudTrack);
+export async function searchSoundCloud(q: string, limit = 16, signal?: AbortSignal): Promise<UnifiedTrack[]> {
+  const rows = await searchRows<RawSoundCloudTrack>(`/api/soundcloud/search?q=${encodeURIComponent(q)}&limit=${limit}`, signal);
+  return rows.map(mapSoundCloudTrack);
 }
 
 export async function searchAudius(q: string, limit = 12): Promise<UnifiedTrack[]> {
@@ -185,16 +208,16 @@ export async function getPopularRadio(limit = 20): Promise<RadioStation[]> {
   return (await apiFetch<RadioStation[]>(`/api/radio/popular?limit=${limit}`)) || [];
 }
 
-export async function searchRadio(q: string, limit = 20): Promise<RadioStation[]> {
-  return (await apiFetch<RadioStation[]>(`/api/radio/search?q=${encodeURIComponent(q)}&limit=${limit}`)) || [];
+export async function searchRadio(q: string, limit = 20, signal?: AbortSignal): Promise<RadioStation[]> {
+  return searchRows<RadioStation>(`/api/radio/search?q=${encodeURIComponent(q)}&limit=${limit}`, signal);
 }
 
 export async function getRadioByGenre(genre: string, limit = 20): Promise<RadioStation[]> {
   return (await apiFetch<RadioStation[]>(`/api/radio/by-genre/${encodeURIComponent(genre)}?limit=${limit}`)) || [];
 }
 
-export async function getRadioByCountry(countryCode: string, limit = 24): Promise<RadioStation[]> {
-  return (await apiFetch<RadioStation[]>(`/api/radio/by-country/${encodeURIComponent(countryCode)}?limit=${limit}`)) || [];
+export async function getRadioByCountry(countryCode: string, limit = 24, signal?: AbortSignal): Promise<RadioStation[]> {
+  return searchRows<RadioStation>(`/api/radio/by-country/${encodeURIComponent(countryCode)}?limit=${limit}`, signal);
 }
 
 export async function getFavoriteRadios(): Promise<RadioStation[]> {
@@ -233,35 +256,84 @@ export interface SmartSearchResponse {
   radio: UnifiedTrack[];
 }
 
-export async function searchAllSources(q: string): Promise<SmartSearchResponse> {
+export type SearchSource = 'youtube' | 'soundcloud' | 'radio';
+export type SearchScope = 'local' | 'all' | SearchSource;
+export type SearchIssue = 'timeout' | 'auth' | 'rate' | 'invalid' | 'unavailable';
+export interface SearchUpdate {
+  source: SearchSource;
+  tracks: UnifiedTrack[];
+  state: 'ready' | 'empty' | 'partial' | 'error';
+  issue?: SearchIssue;
+}
+
+export function searchSources(scope: SearchScope, songsOnly: boolean): SearchSource[] {
+  if (scope === 'local' || (scope === 'radio' && songsOnly)) return [];
+  if (scope !== 'all') return [scope];
+  return songsOnly ? ['youtube', 'soundcloud'] : ['youtube', 'soundcloud', 'radio'];
+}
+
+function searchIssue(err: unknown): SearchIssue {
+  if (err instanceof SyntaxError) return 'invalid';
+  if (err instanceof DOMException && err.name === 'TimeoutError') return 'timeout';
+  if (err instanceof ApiHttpError) {
+    if (err.status === 401 || err.status === 403) return 'auth';
+    if (err.status === 429) return 'rate';
+    if (err.status === 408 || err.status === 504) return 'timeout';
+  }
+  return 'unavailable';
+}
+
+async function searchSource(
+  source: SearchSource, intent: SearchIntent, signal: AbortSignal, songsOnly: boolean,
+): Promise<SearchUpdate> {
+  let tracks: UnifiedTrack[];
+  let issue: SearchIssue | undefined;
+  try {
+    if (source === 'youtube') {
+      tracks = await searchYouTube(intent.ytQuery, intent.label ? 16 : 12, signal);
+    } else if (source === 'soundcloud') {
+      tracks = await searchSoundCloud(intent.scQuery, intent.label ? 14 : 10, signal);
+    } else if (intent.radioCountry) {
+      const parts = await Promise.allSettled([
+        getRadioByCountry(intent.radioCountry, 8, signal),
+        searchRadio(intent.radioQuery, 6, signal),
+      ]);
+      const stations = new Map<string, RadioStation>();
+      for (const part of parts) {
+        if (part.status === 'rejected') issue ??= searchIssue(part.reason);
+        else part.value.forEach(r => stations.set(r.stationId, r));
+      }
+      tracks = Array.from(stations.values()).slice(0, 10).map(mapRadioStationToTrack);
+    } else {
+      tracks = (await searchRadio(intent.radioQuery, 8, signal)).map(mapRadioStationToTrack);
+    }
+  } catch (err) {
+    return { source, tracks: [], state: 'error', issue: searchIssue(err) };
+  }
+  if (songsOnly) tracks = tracks.filter(passesSongsOnly);
+  const state = issue ? (tracks.length ? 'partial' : 'error') : (tracks.length ? 'ready' : 'empty');
+  return { source, tracks, state, issue };
+}
+
+export async function searchAllSources(q: string, options: {
+  scope?: SearchScope;
+  songsOnly?: boolean;
+  signal?: AbortSignal;
+  onProgress?: (update: SearchUpdate) => void;
+} = {}): Promise<SmartSearchResponse> {
   const intent = buildSearchIntent(q);
-  const ytLimit = intent.label ? 16 : 12;
-  const scLimit = intent.label ? 14 : 10;
-
-  const radioPromise = intent.radioCountry
-    ? Promise.allSettled([
-        getRadioByCountry(intent.radioCountry, 8),
-        searchRadio(intent.radioQuery, 6),
-      ]).then(([byCountry, byQuery]) => {
-        const map = new Map<string, RadioStation>();
-        if (byCountry.status === 'fulfilled') byCountry.value.forEach((r) => map.set(r.stationId, r));
-        if (byQuery.status === 'fulfilled') byQuery.value.forEach((r) => map.set(r.stationId, r));
-        return Array.from(map.values()).slice(0, 10);
-      })
-    : searchRadio(intent.radioQuery, 8);
-
-  const [yt, sc, rd] = await Promise.allSettled([
-    searchYouTube(intent.ytQuery, ytLimit),
-    searchSoundCloud(intent.scQuery, scLimit),
-    radioPromise,
-  ]);
-
-  return {
-    intent,
-    youtube: yt.status === 'fulfilled' ? yt.value : [],
-    soundcloud: sc.status === 'fulfilled' ? sc.value : [],
-    radio: rd.status === 'fulfilled' ? rd.value.map(mapRadioStationToTrack) : [],
-  };
+  const result: SmartSearchResponse = { intent, youtube: [], soundcloud: [], radio: [] };
+  const signal = options.signal ?? new AbortController().signal;
+  if (!q.trim() || signal.aborted) return result;
+  const { songsOnly = false } = options;
+  const sources = searchSources(options.scope ?? 'all', songsOnly);
+  await Promise.all(sources.map(async source => {
+    const update = await searchSource(source, intent, signal, songsOnly);
+    if (signal.aborted) return;
+    result[source] = update.tracks;
+    options.onProgress?.(update);
+  }));
+  return result;
 }
 
 // Auth

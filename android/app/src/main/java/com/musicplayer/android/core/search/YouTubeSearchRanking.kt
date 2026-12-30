@@ -3,8 +3,6 @@ package com.musicplayer.android.core.search
 import com.musicplayer.android.core.network.YouTubeTrackDto
 import com.musicplayer.android.core.audio.AudioTrack
 import com.musicplayer.android.core.audio.calculateSearchRelevanceScore
-import com.musicplayer.android.core.audio.calculateSearchRelevanceScoreWithMetadata
-import com.musicplayer.android.core.audio.toSearchMetadata
 
 internal fun shouldSupplementYouTubeSearch(
     query: String,
@@ -20,8 +18,8 @@ internal fun shouldSupplementYouTubeSearch(
     return strongResults < minimumStrongResults
 }
 
+/** Both lists contain provider-ranked cards. IDs are opaque and case-sensitive. */
 internal fun mergeYouTubeSearchResults(
-    query: String,
     primaryResults: List<YouTubeTrackDto>,
     supplementalResults: List<YouTubeTrackDto>,
     limit: Int
@@ -29,42 +27,8 @@ internal fun mergeYouTubeSearchResults(
     if (limit <= 0) return emptyList()
 
     val seenIds = mutableSetOf<String>()
-    val seenMetadata = mutableSetOf<String>()
-    val combined = (primaryResults + supplementalResults)
-
-    class RankedItem(
-        val dto: YouTubeTrackDto,
-        val originalIndex: Int,
-        val score: Int
-    )
-
-    val ranked = mutableListOf<RankedItem>()
-    combined.forEachIndexed { index, track ->
-        val id = track.externalId.trim().lowercase()
-        val uniqueId = id.isBlank() || seenIds.add(id)
-        if (!uniqueId) return@forEachIndexed
-
-        val audioTrack = AudioTrack.fromYouTube(track)
-        val metadata = audioTrack.toSearchMetadata()
-        val metadataKey = if (metadata.normalizedTitle.isNotBlank() && metadata.normalizedArtist.isNotBlank()) {
-            "${metadata.normalizedTitle}|${metadata.normalizedArtist}"
-        } else ""
-        if (metadataKey.isNotBlank() && !seenMetadata.add(metadataKey)) {
-            return@forEachIndexed
-        }
-
-        val rawScore = calculateSearchRelevanceScoreWithMetadata(query, metadata)
-        // If track explicitly matches query words (artist/title), boost it with high score.
-        // Otherwise, preserve natural YouTube AI rank so foreign/genre/thematic songs stay at the top.
-        val effectiveScore = if (rawScore >= 250) rawScore else (150 - index.coerceAtMost(100))
-        ranked.add(RankedItem(track, index, effectiveScore))
-    }
-
-    return ranked
-        .sortedWith(
-            compareByDescending<RankedItem> { it.score }
-                .thenBy { it.originalIndex }
-        )
+    return (primaryResults.asSequence() + supplementalResults.asSequence())
+        .filter { it.externalId.isBlank() || seenIds.add(it.externalId) }
         .take(limit)
-        .map { it.dto }
+        .toList()
 }

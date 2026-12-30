@@ -15,7 +15,8 @@ import {
   IconSliders,
   IconSparkles,
 } from './AppIcons';
-import { searchAllSources, type SmartSearchResponse } from '../api/musicApi';
+import type { SearchIssue, SearchScope, SearchSource } from '../api/musicApi';
+import { useTrackSearch } from './useTrackSearch';
 import {
   closeMainWindow,
   isMainWindowMaximized,
@@ -25,14 +26,9 @@ import {
   toggleMaximizeMainWindow,
 } from '../bridge/tauriBridge';
 import { usePlayer } from '../state/PlayerContext';
-import type { TrackSource, UnifiedTrack } from '../types/music';
+import type { UnifiedTrack } from '../types/music';
 import { formatDurationMs, getTrackSourceLabel } from '../utils/format';
-import {
-  buildSearchIntent,
-  mergeRankedGroups,
-  rankAndFilterTracks,
-  suggestLayoutFix,
-} from '../utils/smartSearch';
+import { suggestLayoutFix } from '../utils/smartSearch';
 import { CoverImage } from './CoverImage';
 import { TrackActionsMenu } from './TrackActionsMenu';
 
@@ -45,11 +41,15 @@ const QUICK_CHIPS = [
   'Jazz',
 ];
 
-const EMPTY_RESULTS: SmartSearchResponse = {
-  intent: buildSearchIntent(''),
-  youtube: [],
-  soundcloud: [],
-  radio: [],
+const SOURCE_LABELS: Record<SearchSource, string> = {
+  youtube: 'YouTube', soundcloud: 'SoundCloud', radio: 'Радіо',
+};
+const ISSUE_LABELS: Record<SearchIssue, string> = {
+  timeout: 'Час очікування вичерпано',
+  rate: 'Ліміт запитів вичерпано',
+  auth: 'Потрібен доступ',
+  invalid: 'Не вдалося прочитати відповідь',
+  unavailable: 'Джерело недоступне',
 };
 
 export const TopGlassPill: React.FC = () => {
@@ -69,12 +69,13 @@ export const TopGlassPill: React.FC = () => {
 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<'all' | TrackSource>('all');
-  const [songsOnly, setSongsOnly] = useState(true);
-  const [loading, setLoading] = useState(false);
-  const [activeIdx, setActiveIdx] = useState(-1);
-  const [results, setResults] = useState<SmartSearchResponse>(EMPTY_RESULTS);
-  const [usedFallbackQuery, setUsedFallbackQuery] = useState<string | null>(null);
+  const [filter, setFilter] = useState<SearchScope>('all');
+  const [songsOnly, setSongsOnly] = useState<boolean>();
+  const [composing, setComposing] = useState(false);
+  const { session, intent, ranked, merged, statuses, offline, loading, failed, effectiveSongsOnly } =
+    useTrackSearch(query, filter, songsOnly, localTracks, open && !composing);
+  const [selection, setSelection] = useState<{ session: typeof session; track: UnifiedTrack }>();
+  const activeIdx = selection?.session === session ? merged.indexOf(selection.track) : -1;
   const tauriMode = isTauriRuntime();
   const [winMaximized, setWinMaximized] = useState(true);
 
@@ -117,7 +118,6 @@ export const TopGlassPill: React.FC = () => {
   const wrapRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const searchReqIdRef = useRef(0);
 
   useEffect(() => {
     if (activeIdx < 0) return;
@@ -128,7 +128,7 @@ export const TopGlassPill: React.FC = () => {
 
   useEffect(() => {
     setOpen(false);
-    setActiveIdx(-1);
+    setSelection(undefined);
   }, [route]);
 
   useEffect(() => {
@@ -161,95 +161,9 @@ export const TopGlassPill: React.FC = () => {
     };
   }, [open]);
 
-  useEffect(() => {
-    const trimmed = query.trim();
-    if (!trimmed) {
-      searchReqIdRef.current++;
-      setResults(EMPTY_RESULTS);
-      setUsedFallbackQuery(null);
-      setLoading(false);
-      setActiveIdx(-1);
-      return;
-    }
-
-    const reqId = ++searchReqIdRef.current;
-    setLoading(true);
-    setUsedFallbackQuery(null);
-
-    const timer = window.setTimeout(async () => {
-      let res = await searchAllSources(trimmed);
-      if (reqId !== searchReqIdRef.current) return;
-
-      const totalRaw = res.youtube.length + res.soundcloud.length + res.radio.length;
-      const effectiveStrict = !res.intent.wantsMixOrLong;
-      const rankedTotal =
-        rankAndFilterTracks(res.youtube, res.intent, effectiveStrict).length +
-        rankAndFilterTracks(res.soundcloud, res.intent, effectiveStrict).length +
-        rankAndFilterTracks(res.radio, res.intent, false).length;
-      const fix = suggestLayoutFix(trimmed);
-      if ((totalRaw === 0 || rankedTotal === 0) && fix) {
-        const retryRes = await searchAllSources(fix);
-        if (reqId !== searchReqIdRef.current) return;
-        const retryTotal =
-          retryRes.youtube.length + retryRes.soundcloud.length + retryRes.radio.length;
-        if (retryTotal > 0) {
-          res = retryRes;
-          setUsedFallbackQuery(fix);
-        }
-      }
-
-      if (res.intent.wantsMixOrLong) {
-        setSongsOnly(false);
-      }
-      setResults(res);
-      setLoading(false);
-      setActiveIdx(-1);
-    }, 300);
-
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [query]);
-
-  const effectiveSongsOnly = songsOnly && !results.intent.wantsMixOrLong;
-
-  const localMatches = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return [];
-    return localTracks.filter(
-      (t) => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q),
-    );
-  }, [query, localTracks]);
-
-  const ranked = useMemo(() => {
-    const intent = results.intent;
-    const localRanked = localMatches.map((track) => ({ track, score: 80 }));
-    const ytRanked = rankAndFilterTracks(results.youtube, intent, effectiveSongsOnly);
-    const scRanked = rankAndFilterTracks(results.soundcloud, intent, effectiveSongsOnly);
-    const rdRanked = rankAndFilterTracks(results.radio, intent, false);
-    return { localRanked, ytRanked, scRanked, rdRanked };
-  }, [results, localMatches, effectiveSongsOnly]);
-
-  const allMerged = useMemo(
-    () =>
-      mergeRankedGroups(
-        [ranked.localRanked, ranked.ytRanked, ranked.scRanked, ranked.rdRanked],
-        36,
-      ),
-    [ranked],
-  );
-
-  const merged: UnifiedTrack[] = useMemo(() => {
-    if (filter === 'all') return allMerged;
-    if (filter === 'youtube') return ranked.ytRanked.map((x) => x.track);
-    if (filter === 'soundcloud') return ranked.scRanked.map((x) => x.track);
-    if (filter === 'radio') return ranked.rdRanked.map((x) => x.track);
-    if (filter === 'local') return localMatches;
-    return [];
-  }, [filter, allMerged, ranked, localMatches]);
-
   const handleSelectTrack = (track: UnifiedTrack) => {
-    if (query.trim()) saveSearchQuery(usedFallbackQuery || query.trim());
+    if (!open || composing || !merged.includes(track)) return;
+    saveSearchQuery(query.trim());
     void playTrack(track, merged.length ? merged : undefined);
     setOpen(false);
   };
@@ -299,26 +213,27 @@ export const TopGlassPill: React.FC = () => {
               type="text"
               value={query}
               onFocus={() => setOpen(true)}
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={(e) => {
+                setQuery(e.currentTarget.value);
+                setComposing(false);
+              }}
               onChange={(e) => {
-                const next = e.target.value;
-                setQuery(next);
-                setSongsOnly(!buildSearchIntent(next).wantsMixOrLong);
+                setQuery(e.target.value);
+                setSelection(undefined);
                 setOpen(true);
               }}
               onKeyDown={(e) => {
-                if (!open || !merged.length) return;
-                if (e.key === 'ArrowDown') {
+                if (!open || composing || e.nativeEvent.isComposing || !merged.length) return;
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                   e.preventDefault();
-                  setActiveIdx((i) => (i + 1) % merged.length);
-                } else if (e.key === 'ArrowUp') {
+                  const next = e.key === 'ArrowDown'
+                    ? (activeIdx + 1) % merged.length
+                    : activeIdx <= 0 ? merged.length - 1 : activeIdx - 1;
+                  setSelection({ session, track: merged[next] });
+                } else if (e.key === 'Enter' && activeIdx >= 0 && !e.repeat) {
                   e.preventDefault();
-                  setActiveIdx((i) => (i <= 0 ? merged.length - 1 : i - 1));
-                } else if (e.key === 'Enter') {
-                  const pick = activeIdx >= 0 ? merged[activeIdx] : merged[0];
-                  if (pick) {
-                    e.preventDefault();
-                    handleSelectTrack(pick);
-                  }
+                  handleSelectTrack(merged[activeIdx]);
                 }
               }}
               placeholder="Пошук треку, артиста або «японська музика»..."
@@ -331,7 +246,7 @@ export const TopGlassPill: React.FC = () => {
                 style={{ width: 24, height: 24 }}
                 onClick={() => {
                   setQuery('');
-                  setSongsOnly(true);
+                  setSelection(undefined);
                 }}
                 aria-label="Очистити пошук"
               >
@@ -348,11 +263,11 @@ export const TopGlassPill: React.FC = () => {
                 <div className="chip-row">
                   {(
                     [
-                      ['all', 'Усі', allMerged.length],
-                      ['youtube', 'YouTube', ranked.ytRanked.length],
-                      ['soundcloud', 'SoundCloud', ranked.scRanked.length],
-                      ['radio', 'Радіо', ranked.rdRanked.length],
-                      ['local', 'Локальні', localMatches.length],
+                      ['all', 'Усі', filter === 'all' ? merged.length : null],
+                      ['youtube', 'YouTube', ranked.youtube.length],
+                      ['soundcloud', 'SoundCloud', ranked.soundcloud.length],
+                      ['radio', 'Радіо', ranked.radio.length],
+                      ['local', 'Локальні', ranked.local.length],
                     ] as const
                   ).map(([k, lbl, count]) => (
                     <button
@@ -360,20 +275,26 @@ export const TopGlassPill: React.FC = () => {
                       className={`chip ${filter === k ? 'active' : ''}`}
                       onClick={() => {
                         setFilter(k);
-                        setActiveIdx(-1);
+                        setSelection(undefined);
                       }}
                     >
-                      {query.trim() && !loading ? `${lbl} (${count})` : lbl}
+                      {session.query && count != null && (
+                        k === 'all' || (k === 'local' && (filter === 'all' || filter === 'local')) ||
+                        statuses.some(s => s.source === k && s.update && s.update.state !== 'error')
+                      ) ? `${lbl} (${count})` : lbl}
                     </button>
                   ))}
                 </div>
 
-                {query.trim() && (
+                {query.trim() && filter !== 'radio' && (
                   <button
                     type="button"
                     className={`chip ${effectiveSongsOnly ? 'active' : ''}`}
                     style={{ fontSize: 11.5 }}
-                    onClick={() => setSongsOnly((v) => !v)}
+                    onClick={() => {
+                      setSelection(undefined);
+                      setSongsOnly(!effectiveSongsOnly);
+                    }}
                     title="Фільтрувати годинні компіляції та лайви"
                   >
                     {effectiveSongsOnly ? 'Пісні' : 'Усі + мікси'}
@@ -381,15 +302,12 @@ export const TopGlassPill: React.FC = () => {
                 )}
               </div>
 
-              {(results.intent.label || layoutSuggestion || usedFallbackQuery) && query.trim() && (
+              {(intent.label || layoutSuggestion) && session.query && (
                 <div className="search-intent-bar">
-                  {results.intent.label && (
-                    <span className="search-intent-pill">Розумний пошук: {results.intent.label}</span>
+                  {intent.label && (
+                    <span className="search-intent-pill">Розумний пошук: {intent.label}</span>
                   )}
-                  {usedFallbackQuery && (
-                    <span className="search-intent-pill">Виправлено розкладку: «{usedFallbackQuery}»</span>
-                  )}
-                  {layoutSuggestion && !usedFallbackQuery && (
+                  {layoutSuggestion && (
                     <button
                       type="button"
                       className="search-layout-fix"
@@ -450,11 +368,20 @@ export const TopGlassPill: React.FC = () => {
               {loading && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 8px', color: 'var(--text2)', fontSize: 13 }}>
                   <span className="spinner" />
-                  <span>Шукаємо в YouTube, SoundCloud і Радіо...</span>
+                  <span role="status">Шукаємо в {statuses.filter(s => s.loading).map(s => SOURCE_LABELS[s.source]).join(', ')}…</span>
                 </div>
               )}
 
-              {!loading && query.trim() && merged.length === 0 && (
+              {offline && <div role="status">Немає мережі. Онлайн-пошук недоступний.</div>}
+              {statuses.map(({ source, update, retry }) => update?.issue && (
+                <div role="status" key={source}>
+                  {SOURCE_LABELS[source]} — {ISSUE_LABELS[update.issue]}{' '}
+                  {update.issue !== 'rate' && update.issue !== 'auth' && (
+                    <button type="button" className="chip" onClick={retry}>Повторити</button>
+                  )}
+                </div>
+              ))}
+              {!loading && !failed && !offline && session.query && merged.length === 0 && (
                 <div style={{ padding: 18, textAlign: 'center', color: 'var(--text2)', fontSize: 13 }}>
                   Нічого не знайдено за запитом «{query}»
                   {effectiveSongsOnly && (
@@ -467,7 +394,7 @@ export const TopGlassPill: React.FC = () => {
                 </div>
               )}
 
-              {!loading && merged.length > 0 && (
+              {merged.length > 0 && (
                 <div className="track-list" ref={listRef}>
                   {merged.map((t, idx) => {
                     const liked = isLiked(t.uid);
@@ -479,6 +406,7 @@ export const TopGlassPill: React.FC = () => {
                         role="button"
                         tabIndex={0}
                         onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget || e.nativeEvent.isComposing || e.repeat) return;
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
                             handleSelectTrack(t);

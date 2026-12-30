@@ -10,6 +10,8 @@ import com.musicplayer.android.core.network.httpCodeToMusicError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.IOException
 import java.net.SocketTimeoutException
 
@@ -78,9 +80,11 @@ class MusicSearchUseCase(
             val soundCloudResult = soundCloudDeferred.await()
             val soundCloudTracks = soundCloudResult.getOrElse { emptyList() }
 
-            val supplementedSoundCloud = if (soundCloudTracks.size < minOf(3, limit)) {
+            // Only sparse successful searches may be supplemented, never an error or rate limit.
+            val supplementedSoundCloud = if (soundCloudResult.isSuccess && soundCloudTracks.size < minOf(3, limit)) {
                 val fallbackQuery = MultilingualSearchHelper.buildOnlineFallbackQueries(query).firstOrNull()
                 if (!fallbackQuery.isNullOrBlank()) {
+                    currentCoroutineContext().ensureActive()
                     val fallbackResult = withTimeoutOrNull(2500L) { fetchSoundCloud(fallbackQuery, limit) }
                     val extra = fallbackResult?.getOrNull().orEmpty()
                     if (extra.isNotEmpty()) {
@@ -141,6 +145,7 @@ class MusicSearchUseCase(
         }
 
         // 2. Fallback: backend proxy search
+        currentCoroutineContext().ensureActive()
         return try {
             val response = apiService.searchSoundCloudTracks(trimmed, limit)
             if (response.isSuccessful) {
