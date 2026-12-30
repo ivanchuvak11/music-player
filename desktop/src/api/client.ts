@@ -124,6 +124,14 @@ export function localizeApiError(raw: string): string {
   return s || 'Сталася помилка запиту.';
 }
 
+export class ApiHttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit & { auth?: boolean; retryOn401?: boolean } = {},
@@ -151,7 +159,18 @@ export async function apiFetch<T>(
   let res: Response;
   try {
     res = await fetch(url, { ...fetchOpts, headers, signal: ctrl.signal });
+    // The search signal stays connected to fetch until the body is consumed.
+    if (callerSignal && !auth) {
+      const data = await readApiResponse<T>(res, true);
+      ctrl.signal.throwIfAborted();
+      return data;
+    }
   } catch (err) {
+    if (callerSignal && !auth) {
+      callerSignal.throwIfAborted();
+      if (ctrl.signal.aborted) throw new DOMException('Timeout', 'TimeoutError');
+      throw err;
+    }
     if (err instanceof DOMException && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
       throw new Error('Сервер не відповідає (таймаут).');
     }
@@ -168,6 +187,10 @@ export async function apiFetch<T>(
     }
   }
 
+  return readApiResponse<T>(res);
+}
+
+async function readApiResponse<T>(res: Response, includeStatus = false): Promise<T> {
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     try {
@@ -176,6 +199,7 @@ export async function apiFetch<T>(
     } catch {
       // ignore non-json error
     }
+    if (includeStatus) throw new ApiHttpError(res.status, localizeApiError(msg));
     throw new Error(localizeApiError(msg));
   }
 
