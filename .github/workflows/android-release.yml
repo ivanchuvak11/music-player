@@ -76,7 +76,13 @@ jobs:
           AAPT="$(dirname "$BUILDTOOLS")/aapt"
           test -x "$AAPT"
           "$BUILDTOOLS" verify --print-certs "$APK" | tee /tmp/android-certificate.txt
-          grep -Fqx "Signer #1 certificate SHA-256 digest: 76990db292608970806ed824ec149492a6d4213cc372df540fa084cd4cc6b19c" /tmp/android-certificate.txt
+          # apksigner 34 labels this "Signer #1", newer tools label it "V2 Signer".
+          # Compare the complete set of unique SHA-256 signer fingerprints, not the label.
+          SIGNERS="$(grep -E 'certificate SHA-256 digest: [0-9a-fA-F]{64}$' /tmp/android-certificate.txt | sed 's/.*digest: //' | tr 'A-F' 'a-f' | sort -u)"
+          if [ "$SIGNERS" != "76990db292608970806ed824ec149492a6d4213cc372df540fa084cd4cc6b19c" ]; then
+            echo "::error::APK signer certificate does not match the installed app."
+            exit 1
+          fi
           "$AAPT" dump badging "$APK" > /tmp/android-badging.txt
           VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)[[:space:]]*$/\1/p' android/app/build.gradle.kts)"
           [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
