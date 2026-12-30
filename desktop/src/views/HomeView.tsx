@@ -15,6 +15,10 @@ import {
   type MusicGenreDef,
 } from '../utils/musicDiscovery';
 
+type DiscoveryMode = 'playlist' | 'genre';
+// Retain the chosen discovery pane while switching routes within this app session.
+let lastDiscoveryMode: DiscoveryMode = 'playlist';
+
 interface ActiveCollection {
   id: string;
   kind: 'playlist' | 'genre';
@@ -56,7 +60,13 @@ export const HomeView: React.FC = () => {
 
   const [sourceFilter, setSourceFilter] = useState<'all' | TrackSource>('all');
   const [showAllSimilar, setShowAllSimilar] = useState(false);
+  const [discoveryMode, setDiscoveryMode] = useState<DiscoveryMode>(lastDiscoveryMode);
   const [cardMenuUid, setCardMenuUid] = useState<string | null>(null);
+
+  const selectDiscoveryMode = (mode: DiscoveryMode) => {
+    lastDiscoveryMode = mode;
+    setDiscoveryMode(mode);
+  };
 
   const [activeCollection, setActiveCollection] = useState<ActiveCollection | null>(null);
   const [collectionTracks, setCollectionTracks] = useState<UnifiedTrack[]>([]);
@@ -64,6 +74,7 @@ export const HomeView: React.FC = () => {
   const [quickPlayId, setQuickPlayId] = useState<string | null>(null);
   const collectionCacheRef = useRef(new Map<string, UnifiedTrack[]>());
   const collectionPanelRef = useRef<HTMLElement>(null);
+  const collectionRequestRef = useRef(0);
 
   const filteredSimilar = useMemo(
     () => similarTracks.filter((t) => sourceFilter === 'all' || t.source === sourceFilter),
@@ -90,6 +101,7 @@ export const HomeView: React.FC = () => {
   };
 
   const openCollection = async (col: ActiveCollection, forceRefresh = false) => {
+    const request = ++collectionRequestRef.current;
     setActiveCollection(col);
     setCollectionLoading(true);
     if (forceRefresh) {
@@ -98,18 +110,19 @@ export const HomeView: React.FC = () => {
       setCollectionTracks(collectionCacheRef.current.get(col.id) || []);
     }
     window.setTimeout(() => {
-      collectionPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      if (request === collectionRequestRef.current) collectionPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }, 60);
     try {
       const tracks = await fetchCollection(col, forceRefresh);
+      if (request !== collectionRequestRef.current) return;
       setCollectionTracks(tracks);
       if (tracks.length === 0) {
         showToast('Не знайдено треків для цієї добірки.');
       }
     } catch {
-      showToast('Помилка завантаження добірки.');
+      if (request === collectionRequestRef.current) showToast('Помилка завантаження добірки.');
     } finally {
-      setCollectionLoading(false);
+      if (request === collectionRequestRef.current) setCollectionLoading(false);
     }
   };
 
@@ -156,7 +169,7 @@ export const HomeView: React.FC = () => {
   });
 
   return (
-    <div className="page-inner">
+    <div className="page-inner home-page">
       <section className="hero-row">
         <div>
           <h1 className="page-title">{greetingText()}</h1>
@@ -183,9 +196,9 @@ export const HomeView: React.FC = () => {
         </div>
       </section>
 
-      <section>
+      <section aria-labelledby="home-popular-title">
         <div className="section-hdr">
-          <h2>Популярне зараз</h2>
+          <h2 id="home-popular-title">Популярне зараз</h2>
           <button
             style={{ fontSize: 13, fontWeight: 700, color: 'var(--accent)' }}
             onClick={() => void playQueueList(featuredTracks, 'Популярне зараз')}
@@ -196,143 +209,163 @@ export const HomeView: React.FC = () => {
         </div>
 
         {feedLoading && featuredTracks.length === 0 ? (
-          <div className="cards-4">
+          <div className="home-featured-grid" aria-busy="true">
             {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
-              <div key={i} className="featured-card">
+              <div key={i} className="featured-card home-featured-skeleton">
                 <div className="art-box skeleton" />
-                <div className="skeleton" style={{ height: 14, width: '78%', marginBottom: 6 }} />
-                <div className="skeleton" style={{ height: 11, width: '52%' }} />
+                <div className="home-featured-meta">
+                  <div className="skeleton" style={{ height: 12, width: '48%', marginBottom: 6 }} />
+                  <div className="skeleton" style={{ height: 14, width: '85%', marginBottom: 6 }} />
+                  <div className="skeleton" style={{ height: 11, width: '60%' }} />
+                </div>
               </div>
             ))}
           </div>
         ) : (
-          <div className="cards-4">
+          <div className="home-featured-grid">
             {featuredTracks.slice(0, 8).map((item) => (
               <div
                 key={item.uid}
-                className="featured-card"
-                role="button"
-                tabIndex={0}
-                onClick={() => (currentTrack?.uid === item.uid ? togglePlay() : void playTrack(item, featuredTracks))}
+                className={`featured-card ${currentTrack?.uid === item.uid ? 'active' : ''}`}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setCardMenuUid(item.uid);
                 }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    if (currentTrack?.uid === item.uid) togglePlay();
-                    else void playTrack(item, featuredTracks);
-                  }
-                }}
               >
-                <div className="art-box">
-                  <CoverImage src={item.artworkUrl} title={item.title} source={item.source} quality="high" />
-                  <span className="src-badge">{getTrackSourceLabel(item.source)}</span>
-                  <div className="hover-play">
-                    {currentTrack?.uid === item.uid && isPlaying ? <IconPause size={15} /> : <IconPlay size={15} />}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="card-title">{item.title}</div>
-                    <div className="card-sub">{item.artist}</div>
-                  </div>
-                  <TrackActionsMenu
-                    track={item}
-                    buttonSize={26}
-                    openExternal={cardMenuUid === item.uid}
-                    onExternalClose={() => setCardMenuUid(null)}
-                  />
-                </div>
+                <button
+                  type="button"
+                  className="home-featured-main"
+                  aria-label={`${currentTrack?.uid === item.uid && isPlaying ? 'Призупинити' : 'Слухати'} ${item.title} — ${item.artist}`}
+                  onClick={() => (currentTrack?.uid === item.uid ? togglePlay() : void playTrack(item, featuredTracks))}
+                >
+                  <span className="art-box">
+                    <CoverImage src={item.artworkUrl} title={item.title} source={item.source} />
+                    <span className="hover-play" aria-hidden="true">
+                      {currentTrack?.uid === item.uid && isPlaying ? <IconPause size={14} /> : <IconPlay size={14} />}
+                    </span>
+                  </span>
+                  <span className="home-featured-meta">
+                    <span className="home-card-source">
+                      <span className={`source-dot src-${item.source}`} aria-hidden="true" />
+                      {getTrackSourceLabel(item.source)}
+                    </span>
+                    <span className="card-title" title={item.title}>{item.title}</span>
+                    <span className="card-sub" title={item.artist}>{item.artist}</span>
+                  </span>
+                </button>
+                <TrackActionsMenu
+                  track={item}
+                  buttonSize={28}
+                  openExternal={cardMenuUid === item.uid}
+                  onExternalClose={() => setCardMenuUid(null)}
+                />
               </div>
             ))}
           </div>
         )}
       </section>
 
-      <section>
+      <section className="home-discovery" aria-labelledby="home-discovery-title">
         <div className="section-hdr">
-          <h2>Плейлисти для будь-якого настрою</h2>
-          <div className="section-note">Українська музика, фонк, тренування, рок і чіл</div>
+          <h2 id="home-discovery-title">Відкрий музику</h2>
+          <div className="home-discovery-switch" role="group" aria-label="Спосіб відкриття музики">
+            <button
+              type="button"
+              className={`chip ${discoveryMode === 'playlist' ? 'active' : ''}`}
+              aria-pressed={discoveryMode === 'playlist'}
+              aria-controls="home-discovery-content"
+              onClick={() => selectDiscoveryMode('playlist')}
+            >
+              Готові плейлисти
+            </button>
+            <button
+              type="button"
+              className={`chip ${discoveryMode === 'genre' ? 'active' : ''}`}
+              aria-pressed={discoveryMode === 'genre'}
+              aria-controls="home-discovery-content"
+              onClick={() => selectDiscoveryMode('genre')}
+            >
+              Жанри та настрій
+            </button>
+          </div>
         </div>
-        <div className="curated-grid">
-          {CURATED_PLAYLISTS.map((pl) => {
-            const col = playlistToCollection(pl);
-            const isSelected = activeCollection?.id === pl.id;
-            const isBusy = quickPlayId === pl.id;
-            return (
-              <div
-                key={pl.id}
-                role="button"
-                tabIndex={0}
-                className={`curated-card-rich ${isSelected ? 'active' : ''}`}
-                style={{
-                  background: `linear-gradient(135deg, ${pl.gradient[0]}dd, ${pl.gradient[1]}99)`,
-                }}
-                onClick={() => void openCollection(col)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    void openCollection(col);
-                  }
-                }}
-              >
-                <div className="curated-rich-top">
-                  <span className="curated-icon-badge" aria-hidden="true">
-                    <AppIcon name={pl.iconId} size={22} />
-                  </span>
-                  <button
-                    type="button"
-                    className="curated-play-btn"
-                    aria-label={`Запустити ${pl.title}`}
-                    title={`Слухати «${pl.title}»`}
-                    disabled={isBusy}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void quickPlayCollection(col);
+        <div id="home-discovery-content">
+          <p className="home-discovery-note">
+            {discoveryMode === 'playlist'
+              ? 'Вибери готову добірку або одразу запусти її.'
+              : 'Вибери жанр і переглянь відповідні треки.'}
+          </p>
+          {discoveryMode === 'playlist' ? (
+            <div className="curated-grid">
+              {CURATED_PLAYLISTS.map((pl) => {
+                const col = playlistToCollection(pl);
+                const isSelected = activeCollection?.id === pl.id;
+                const isBusy = quickPlayId === pl.id;
+                return (
+                  <div
+                    key={pl.id}
+                    className={`curated-card-rich ${isSelected ? 'active' : ''}`}
+                    style={{
+                      background: `linear-gradient(135deg, ${pl.gradient[0]}dd, ${pl.gradient[1]}99)`,
                     }}
                   >
-                    {isBusy ? <IconRefresh size={15} className="spin-icon" /> : <IconPlay size={15} />}
+                    <button
+                      type="button"
+                      className="home-curated-main"
+                      aria-label={`Відкрити ${pl.title}`}
+                      aria-expanded={isSelected}
+                      onClick={() => void openCollection(col)}
+                    >
+                      <span className="curated-icon-badge" aria-hidden="true">
+                        <AppIcon name={pl.iconId} size={20} />
+                      </span>
+                      <span className="home-curated-meta">
+                        <span className="curated-rich-title">{pl.title}</span>
+                        <span className="curated-rich-desc" title={pl.description}>{pl.description}</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="curated-play-btn"
+                      aria-label={`Запустити ${pl.title}`}
+                      title={`Слухати «${pl.title}»`}
+                      disabled={isBusy}
+                      onClick={() => void quickPlayCollection(col)}
+                    >
+                      {isBusy ? <IconRefresh size={15} className="spin-icon" /> : <IconPlay size={15} />}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="genre-grid">
+              {MUSIC_GENRES.map((genre) => {
+                const col = genreToCollection(genre);
+                const isSelected = activeCollection?.id === col.id;
+                return (
+                  <button
+                    key={genre.id}
+                    type="button"
+                    className={`genre-card ${isSelected ? 'active' : ''}`}
+                    aria-expanded={isSelected}
+                    style={{
+                      background: `linear-gradient(135deg, ${genre.gradient[0]}e0, ${genre.gradient[1]}aa)`,
+                    }}
+                    onClick={() => void openCollection(col)}
+                  >
+                    <span className="genre-icon-badge" aria-hidden="true">
+                      <AppIcon name={genre.iconId} size={18} />
+                    </span>
+                    <span className="genre-name">{genre.name}</span>
                   </button>
-                </div>
-                <div>
-                  <div className="curated-rich-title">{pl.title}</div>
-                  <div className="curated-rich-desc">{pl.description}</div>
-                </div>
-              </div>
-            );
-          })}
+                );
+              })}
+            </div>
+          )}
         </div>
       </section>
 
-      <section>
-        <div className="section-hdr">
-          <h2>Жанри та настрій</h2>
-        </div>
-        <div className="genre-grid">
-          {MUSIC_GENRES.map((genre) => {
-            const col = genreToCollection(genre);
-            const isSelected = activeCollection?.id === col.id;
-            return (
-              <button
-                key={genre.id}
-                type="button"
-                className={`genre-card ${isSelected ? 'active' : ''}`}
-                style={{
-                  background: `linear-gradient(135deg, ${genre.gradient[0]}e0, ${genre.gradient[1]}aa)`,
-                }}
-                onClick={() => void openCollection(col)}
-              >
-                <span className="genre-icon-badge" aria-hidden="true">
-                  <AppIcon name={genre.iconId} size={18} />
-                </span>
-                <span className="genre-name">{genre.name}</span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
 
       {activeCollection && (
         <section ref={collectionPanelRef} className="collection-panel">
@@ -398,7 +431,11 @@ export const HomeView: React.FC = () => {
                 className="row-icon-btn"
                 aria-label="Закрити добірку"
                 title="Закрити"
-                onClick={() => setActiveCollection(null)}
+                onClick={() => {
+                  collectionRequestRef.current++;
+                  setActiveCollection(null);
+                  setCollectionLoading(false);
+                }}
               >
                 <IconClose size={16} />
               </button>
