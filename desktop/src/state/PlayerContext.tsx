@@ -57,6 +57,7 @@ import {
   fetchSimilarAndAutoplayTracks,
   isQualitySong,
 } from '../utils/musicDiscovery';
+import { filterAutoplayTracksAgainstExisting } from '../utils/playbackQueue';
 
 export const EQ_PRESETS: Record<string, number[]> = {
   Flat: [0, 0, 0, 0, 0],
@@ -431,6 +432,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const homeFeedIdxRef = useRef(0);
   const playedUidsRef = useRef<string[]>([]);
   const playedSignaturesRef = useRef<string[]>([]);
+  const playedTracksRef = useRef<UnifiedTrack[]>([]);
   const autoplayInFlightRef = useRef(false);
   const inFlightLikesRef = useRef(new Set<string>());
   const inFlightRadiosRef = useRef(new Set<string>());
@@ -718,6 +720,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (sigs.length > 300) sigs.splice(0, sigs.length - 300);
       }
     }
+    const playedTracks = playedTracksRef.current;
+    if (!playedTracks.some((t) => t.uid === track.uid)) {
+      playedTracks.push(track);
+      if (playedTracks.length > 120) playedTracks.splice(0, playedTracks.length - 120);
+    }
   }, []);
 
   const pushRecent = useCallback((track: UnifiedTrack) => {
@@ -808,6 +815,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           excludedUids,
           excludedSignatures,
           18,
+          [...currentQ, ...playedTracksRef.current, seedTrack],
         );
 
         let added = fresh;
@@ -819,14 +827,20 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             const sig = buildTrackSignature(t.artist, t.title);
             if (sig) queueOnlySigs.add(sig);
           }
-          added = await fetchSimilarAndAutoplayTracks(seedTrack, queueOnlyUids, queueOnlySigs, 18);
+          added = await fetchSimilarAndAutoplayTracks(
+            seedTrack,
+            queueOnlyUids,
+            queueOnlySigs,
+            18,
+            [...currentQ, seedTrack],
+          );
         }
 
         if (added.length > 0) {
-          const existingSet = new Set(queueRef.current.map((t) => t.uid));
-          const uniqueNew = added.filter((t) => !existingSet.has(t.uid));
+          const liveQueue = queueRef.current;
+          const uniqueNew = filterAutoplayTracksAgainstExisting(added, [...liveQueue, seedTrack]);
           if (uniqueNew.length > 0) {
-            const nextQueue = [...queueRef.current, ...uniqueNew];
+            const nextQueue = [...liveQueue, ...uniqueNew];
             setQueue(nextQueue);
             if (playFirstNew) {
               await playTrack(uniqueNew[0], nextQueue);

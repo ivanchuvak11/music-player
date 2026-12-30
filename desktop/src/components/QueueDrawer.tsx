@@ -32,14 +32,14 @@ export const QueueDrawer: React.FC = () => {
     if (!queueOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (document.querySelector('.search-popover') || document.querySelector('.actions-popover')) return;
+        if (document.querySelector('.actions-popover')) return;
         setQueueOpen(false);
       }
     };
     const onDocDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (!drawerRef.current || drawerRef.current.contains(target)) return;
-      if (target?.closest('[aria-label="Черга"]')) return;
+      if (target?.closest('[aria-label="Черга відтворення"], [aria-label="Черга"], .search-popover, .bottom-dock')) return;
       setQueueOpen(false);
     };
     window.addEventListener('keydown', onKey);
