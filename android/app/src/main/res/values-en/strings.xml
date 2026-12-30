@@ -228,4 +228,22 @@
     <string name="home_featured_local_title">From your library</string>
     <string name="home_discovery_show_all">Show all (%1$d)</string>
     <string name="home_discovery_show_less">Show less</string>
+
+    <string name="update_whats_new">What’s new</string>
+    <string name="update_whats_new_version">What’s new in version %1$s</string>
+    <string name="update_available_version">Update %1$s available</string>
+    <string name="update_notes_unavailable">Release notes for this update are not available yet.</string>
+    <string name="update_done">Done</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_open_details">Update details</string>
+    <string name="update_section_title">App updates</string>
+    <string name="update_section_hint">Check for a new version and see its changes.</string>
+    <string name="update_current_version">Installed version %1$s</string>
+    <string-array name="current_release_notes">
+        <item>The header no longer covers text when scrolling.</item>
+        <item>Playlists use an even grid and music cards are easier to use.</item>
+        <item>Recommendations no longer mix in files with unknown names.</item>
+        <item>Regional charts are prepared; up-to-date data will appear when sources are connected.</item>
+        <item>See what changed in the update dialog and profile.</item>
+    </string-array>
 </resources>

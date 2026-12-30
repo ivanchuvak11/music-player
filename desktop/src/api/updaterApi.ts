@@ -1,5 +1,6 @@
 import packageJson from '../../package.json' with { type: 'json' };
 import { isTauriRuntime } from '../bridge/tauriBridge.ts';
+import { bundledDesktopNotes, parseDesktopReleaseNotes } from './desktopReleaseNotes.ts';
 
 export const DESKTOP_APP_VERSION = packageJson.version;
 export const GITHUB_REPO = 'ivanchuvak11/music-player';
@@ -8,7 +9,7 @@ export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
 export interface DesktopReleaseInfo {
   tagName: string;
   version: string;
-  notes: string;
+  notes: readonly string[];
   installerUrl: string;
   installerName: string;
   sizeBytes: number;
@@ -63,7 +64,7 @@ export function selectDesktopRelease(releases: unknown, currentVersion: string):
     );
     if (!installer) continue;
     candidates.push({
-      tagName: r.tag_name, version, notes: typeof r.body === 'string' ? r.body.trim() : '',
+      tagName: r.tag_name, version, notes: parseDesktopReleaseNotes(r.body),
       installerUrl: url, installerName: name, sizeBytes: installer.size!,
       releasePageUrl: `${GITHUB_RELEASES_URL}/tag/${r.tag_name}`,
       digest: installer.digest!, isNewer: compareVersions(version, currentVersion) > 0,
@@ -82,14 +83,34 @@ export async function getCurrentDesktopVersion(): Promise<string> {
   return DESKTOP_APP_VERSION;
 }
 
-export async function checkDesktopUpdate(currentVersion?: string): Promise<DesktopReleaseInfo | null> {
+export interface DesktopUpdateDetails {
+  latest: DesktopReleaseInfo | null;
+  currentNotes: readonly string[];
+}
+
+export function selectDesktopUpdateDetails(releases: unknown, currentVersion: string): DesktopUpdateDetails {
+  const latest = selectDesktopRelease(releases, currentVersion);
+  // Only the exact installed PC tag may supply current-version notes. A future
+  // version's notes must never be shown as already installed.
+  const installed = (releases as GitHubRelease[]).find(r =>
+    r && r.tag_name === 'pc-v' + currentVersion && !r.draft && !r.prerelease
+  );
+  const remote = parseDesktopReleaseNotes(installed?.body);
+  return { latest, currentNotes: remote.length ? remote : bundledDesktopNotes(currentVersion) };
+}
+
+export async function checkDesktopUpdateDetails(currentVersion?: string): Promise<DesktopUpdateDetails> {
   const current = currentVersion ?? await getCurrentDesktopVersion();
-  const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=40`, {
+  const res = await fetch('https://api.github.com/repos/' + GITHUB_REPO + '/releases?per_page=40', {
     headers: { Accept: 'application/vnd.github+json' },
     signal: AbortSignal.timeout(12000), cache: 'no-store',
   });
-  if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
-  return selectDesktopRelease(await res.json(), current);
+  if (!res.ok) throw new Error('GitHub API HTTP ' + res.status);
+  return selectDesktopUpdateDetails(await res.json(), current);
+}
+
+export async function checkDesktopUpdate(currentVersion?: string): Promise<DesktopReleaseInfo | null> {
+  return (await checkDesktopUpdateDetails(currentVersion)).latest;
 }
 
 export async function installDesktopUpdate(info: DesktopReleaseInfo): Promise<void> {

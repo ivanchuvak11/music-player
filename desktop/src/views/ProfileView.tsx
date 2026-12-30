@@ -2,15 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   IconBarChart,
   IconCopy,
-  IconDownload,
-  IconExternalLink,
   IconEye,
   IconEyeOff,
   IconRefresh,
 } from '../components/AppIcons';
 import { getUserStatsSummary } from '../api/musicApi';
-import { formatBytesMb, openDesktopReleases } from '../api/updaterApi';
-import { useDesktopUpdate } from '../components/DesktopUpdateProvider';
+import { DesktopUpdateSection } from '../components/DesktopUpdateSection';
 import { isLocalLauncherRuntime, isTauriRuntime, resetIslandPositionOnHost } from '../bridge/tauriBridge';
 import { usePlayer } from '../state/PlayerContext';
 import { ACCENT_PRESETS, BACKGROUND_PRESETS, hexToHsv, hsvToHex } from '../theme/appearance';
@@ -63,7 +60,6 @@ export const ProfileView: React.FC = () => {
   const [stats, setStats] = useState<UserStatsSummary | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
 
-  const { currentVersion, info: updateInfo, checking: updateChecking, checked: updateCheckedOnce, error: updateError, check: handleCheckUpdate, openPrompt } = useDesktopUpdate();
   const [startupEnabled, setStartupEnabled] = useState(false);
   const [startupBusy, setStartupBusy] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -672,78 +668,8 @@ export const ProfileView: React.FC = () => {
         )}
       </section>
 
-      {/* BLOCK 4: GITHUB RELEASES UPDATES */}
-      <section className="surface-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-          <div>
-            <h2 style={{ fontSize: 17, fontWeight: 800 }}>Оновлення ПК-версії (GitHub Releases)</h2>
-            <p style={{ fontSize: 12.5, color: 'var(--text2)', marginTop: 2 }}>
-              Поточна версія: <span className="tabular" style={{ fontFamily: 'var(--font-mono)', color: 'var(--text)' }}>v{currentVersion}</span>
-              {' • '}Оновлення шукаються за тегом <code style={{ fontFamily: 'var(--font-mono)' }}>pc-v*</code> (не заважають Android APK)
-            </p>
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" onClick={() => void openDesktopReleases().catch(() => showToast("Не вдалося відкрити сторінку релізів"))}
-              className="cta-secondary"
-              style={{ height: 36, fontSize: 12.5, textDecoration: 'none' }}
-            >
-              <IconExternalLink size={14} />
-              <span>Сторінка релізів</span>
-            </button>
-            <button
-              className="cta-primary"
-              style={{ height: 36, fontSize: 12.5, minWidth: 185, justifyContent: 'center' }}
-              disabled={updateChecking}
-              onClick={() => void handleCheckUpdate(true)}
-            >
-              {updateChecking ? <span className="spinner" /> : <IconRefresh size={14} />}
-              <span>{updateChecking ? 'Перевірка...' : 'Перевірити оновлення'}</span>
-            </button>
-          </div>
-        </div>
-
-        {updateInfo && (
-          <div
-            style={{
-              background: 'var(--surface)',
-              border: `1px solid ${updateInfo.isNewer ? 'var(--accent)' : 'var(--divider)'}`,
-              borderRadius: 14,
-              padding: 14,
-              display: 'flex',
-              flexWrap: 'wrap',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: 12,
-            }}
-          >
-            <div style={{ flex: 1, minWidth: 220 }}>
-              <div style={{ fontSize: 14, fontWeight: 700, color: updateInfo.isNewer ? 'var(--accent)' : 'var(--text)' }}>
-                {updateInfo.isNewer
-                  ? `Доступне оновлення: v${updateInfo.version}`
-                  : `Встановлено актуальну версію: v${updateInfo.version}`}
-              </div>
-              <div style={{ fontSize: 12, color: 'var(--text2)', marginTop: 3 }}>
-                Файл: {updateInfo.installerName}
-                {updateInfo.sizeBytes ? ` • ${formatBytesMb(updateInfo.sizeBytes)}` : ''}
-              </div>
-            </div>
-            <button type="button" onClick={openPrompt} disabled={!updateInfo.isNewer}
-              className="cta-primary"
-              style={{ height: 36, fontSize: 12.5, textDecoration: 'none' }}
-            >
-              <IconDownload size={14} />
-              <span>{updateInfo.isNewer ? "Встановити оновлення" : "Актуальна версія"}</span>
-            </button>
-          </div>
-        )}
-
-        {updateError && <div role="alert" style={{ color: "var(--accent)" }}>{updateError}</div>}
-        {updateCheckedOnce && !updateInfo && (
-          <div style={{ fontSize: 12.5, color: 'var(--text2)' }}>
-            Поки немає опублікованих релізів із тегом <code style={{ fontFamily: 'var(--font-mono)' }}>pc-v*</code>.
-          </div>
-        )}
-      </section>
+      {/* BLOCK 4: PC UPDATES */}
+      <DesktopUpdateSection showToast={showToast} />
     </div>
   );
 };

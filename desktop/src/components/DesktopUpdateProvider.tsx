@@ -1,13 +1,16 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { isTauriRuntime } from '../bridge/tauriBridge';
+import { localDesktopNotes, rememberDesktopNotes } from '../api/desktopReleaseNotes';
+import { DesktopReleaseNotes } from './DesktopReleaseNotes';
 import {
-  checkDesktopUpdate, DESKTOP_APP_VERSION, formatBytesMb, getCurrentDesktopVersion,
+  checkDesktopUpdateDetails, compareVersions, DESKTOP_APP_VERSION, formatBytesMb, getCurrentDesktopVersion,
   installDesktopUpdate, type DesktopReleaseInfo,
 } from '../api/updaterApi';
 
 type UpdateState = {
   currentVersion: string;
   info: DesktopReleaseInfo | null;
+  currentNotes: readonly string[];
   checking: boolean;
   checked: boolean;
   installing: boolean;
@@ -26,6 +29,9 @@ export function useDesktopUpdate(): UpdateState {
 export function DesktopUpdateProvider({ children }: { children: React.ReactNode }) {
   const [currentVersion, setCurrentVersion] = useState(DESKTOP_APP_VERSION);
   const [info, setInfo] = useState<DesktopReleaseInfo | null>(null);
+  const [installedNotes, setInstalledNotes] = useState(() => ({
+    version: DESKTOP_APP_VERSION, items: localDesktopNotes(DESKTOP_APP_VERSION),
+  }));
   const [checking, setChecking] = useState(false);
   const [checked, setChecked] = useState(false);
   const [installing, setInstalling] = useState(false);
@@ -44,7 +50,20 @@ export function DesktopUpdateProvider({ children }: { children: React.ReactNode 
     try {
       const current = await getCurrentDesktopVersion();
       setCurrentVersion(current);
-      const release = await checkDesktopUpdate(current);
+      setInfo(previous => {
+        if (!previous) return null;
+        const newer = compareVersions(previous.version, current) > 0;
+        return newer === previous.isNewer ? previous : { ...previous, isNewer: newer };
+      });
+      // Keep bundled or last known notes available even if the next check is offline.
+      setInstalledNotes(previous => previous.version === current
+        ? previous : { version: current, items: localDesktopNotes(current) });
+      const details = await checkDesktopUpdateDetails(current);
+      const release = details.latest;
+      if (release) rememberDesktopNotes(release.version, release.notes);
+      if (details.currentNotes.length) rememberDesktopNotes(current, details.currentNotes);
+      setInstalledNotes({ version: current, items: details.currentNotes.length
+        ? details.currentNotes : localDesktopNotes(current) });
       setInfo(release);
       setChecked(true);
       if (release?.isNewer && (manual || postponed.current !== release.version)) setPrompt(true);
@@ -101,7 +120,7 @@ export function DesktopUpdateProvider({ children }: { children: React.ReactNode 
   };
 
   return (
-    <UpdateContext.Provider value={{ currentVersion, info, checking, checked, installing, error, check,
+    <UpdateContext.Provider value={{ currentVersion, info, currentNotes: installedNotes.version === currentVersion ? installedNotes.items : localDesktopNotes(currentVersion), checking, checked, installing, error, check,
       openPrompt: () => { if (info?.isNewer) { setError(null); setPrompt(true); } } }}>
       {children}
       {prompt && info?.isNewer && (
@@ -110,7 +129,8 @@ export function DesktopUpdateProvider({ children }: { children: React.ReactNode 
           onCancel={e => { e.preventDefault(); postpone(); }}>
           <h2 id="desktop-update-title">Доступне оновлення</h2>
           <p>Music Player PC v{currentVersion} → v{info.version}</p>
-          <p className="desktop-update-detail">{info.installerName} · {formatBytesMb(info.sizeBytes)}</p><p className="desktop-update-detail">Відкласти можна до наступного запуску або перевірити вручну.</p>
+          {info.sizeBytes > 0 && <p className="desktop-update-detail">Розмір оновлення: {formatBytesMb(info.sizeBytes)}</p>}
+          <DesktopReleaseNotes items={info.notes} />
           <p>{isTauriRuntime() ? 'Встановлення відкриє інсталятор. Після його успішного запуску плеєр закриється.' : 'Завантажений інсталятор потрібно буде запустити вручну.'}</p>
           {installing && <p role="status">Завантаження та перевірка інсталятора…</p>}
           {error && <p role="alert" className="desktop-update-error">{error}</p>}

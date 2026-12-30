@@ -228,4 +228,22 @@
     <string name="home_featured_local_title">З вашої музики</string>
     <string name="home_discovery_show_all">Показати всі (%1$d)</string>
     <string name="home_discovery_show_less">Згорнути</string>
+
+    <string name="update_whats_new">Що нового</string>
+    <string name="update_whats_new_version">Що нового у версії %1$s</string>
+    <string name="update_available_version">Доступне оновлення %1$s</string>
+    <string name="update_notes_unavailable">Опис змін цього оновлення поки недоступний.</string>
+    <string name="update_done">Готово</string>
+    <string name="update_check">Перевірити оновлення</string>
+    <string name="update_open_details">Деталі оновлення</string>
+    <string name="update_section_title">Оновлення застосунку</string>
+    <string name="update_section_hint">Перевірте наявність нової версії та її зміни.</string>
+    <string name="update_current_version">Установлена версія %1$s</string>
+    <string-array name="current_release_notes">
+        <item>Шапка більше не перекриває текст під час прокручування.</item>
+        <item>Плейлисти показуються рівною сіткою, а картки музики зручніші.</item>
+        <item>Рекомендації більше не підмішують файли з невідомими назвами.</item>
+        <item>Підготовлено рейтинги за країнами; актуальні дані з’являться після підключення джерел.</item>
+        <item>У вікні оновлення та профілі тепер видно, що змінилося.</item>
+    </string-array>
 </resources>

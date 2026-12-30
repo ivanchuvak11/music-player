@@ -220,6 +220,7 @@ fun AppShell() {
     var showEqualizerDialog by remember { mutableStateOf(false) }
     var showWhatsNewDialog by remember { mutableStateOf(AppUpdateManager.shouldShowWhatsNew(context)) }
     var availableRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var knownAvailableRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
     var isDownloadingUpdate by remember { mutableStateOf(false) }
     var updateDownloadProgress by remember { mutableFloatStateOf(0f) }
     var pendingApkToInstall by remember { mutableStateOf<java.io.File?>(null) }
@@ -251,6 +252,7 @@ fun AppShell() {
         }
         val release = AppUpdateManager.checkForUpdate(context, force = false)
         if (release != null) {
+            knownAvailableRelease = release
             availableRelease = release
         }
     }
@@ -1187,10 +1189,13 @@ fun AppShell() {
                                 } else {
                                     null
                                 },
+                                availableUpdate = knownAvailableRelease,
+                                onShowUpdate = { availableRelease = knownAvailableRelease },
                                 onCheckForUpdates = {
                                     coroutineScope.launch {
                                         val release = AppUpdateManager.checkForUpdate(context, force = true)
                                         if (release != null) {
+                                            knownAvailableRelease = release
                                             availableRelease = release
                                         } else {
                                             Toast.makeText(context, "Встановлено останню версію", Toast.LENGTH_SHORT).show()
@@ -1333,71 +1338,12 @@ fun AppShell() {
 
     if (showWhatsNewDialog && availableRelease == null) {
         val currentVersion = remember { AppUpdateManager.getCurrentVersionName(context) }
-        AlertDialog(
-            onDismissRequest = {
+        CurrentReleaseNotesDialog(
+            version = currentVersion,
+            onDismiss = {
                 AppUpdateManager.markWhatsNewSeen(context)
                 showWhatsNewDialog = false
-            },
-            containerColor = DarkRefTheme.SurfaceCard,
-            shape = RoundedCornerShape(22.dp),
-            title = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Що нового у v$currentVersion",
-                        color = DarkRefTheme.TextPrimary,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 18.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = {
-                            AppUpdateManager.markWhatsNewSeen(context)
-                            showWhatsNewDialog = false
-                        },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Закрити",
-                            tint = DarkRefTheme.TextSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AppUpdateManager.CURRENT_CHANGELOG_ITEMS.forEach { item ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Text(
-                                text = "•",
-                                color = DarkRefTheme.AccentAmber,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                            Text(
-                                text = item,
-                                color = DarkRefTheme.TextSecondary,
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {}
+            }
         )
     }
 
@@ -1408,7 +1354,7 @@ fun AppShell() {
             shape = RoundedCornerShape(22.dp),
             title = {
                 Text(
-                    text = "Доступне оновлення ${release.tagName}",
+                    text = stringResource(R.string.update_available_version, release.tagName),
                     color = DarkRefTheme.TextPrimary,
                     fontWeight = FontWeight.ExtraBold
                 )
@@ -1420,11 +1366,9 @@ fun AppShell() {
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = release.changelog.take(1500),
-                        color = DarkRefTheme.TextSecondary,
-                        fontSize = 13.sp
-                    )
+                    Text(stringResource(R.string.update_whats_new),
+                        color = DarkRefTheme.TextPrimary, fontWeight = FontWeight.SemiBold)
+                    ReleaseNotesList(rememberUpdateNotes(release.changelog))
                     if (isDownloadingUpdate) {
                         LinearProgressIndicator(
                             progress = { updateDownloadProgress },
@@ -1645,7 +1589,9 @@ private fun IsolatedProfileTab(
     onRequestNotificationPermission: (() -> Unit)? = null,
     hasBluetoothPermission: Boolean = true,
     onRequestBluetoothPermission: (() -> Unit)? = null,
-    onCheckForUpdates: (() -> Unit)? = null
+    onCheckForUpdates: (() -> Unit)? = null,
+    availableUpdate: AppReleaseInfo? = null,
+    onShowUpdate: (() -> Unit)? = null
 ) {
     val isSleepTimerActive by viewModel.isSleepTimerActive.collectAsStateWithLifecycle()
     val sleepTimerRemainingSeconds by viewModel.sleepTimerRemainingSeconds.collectAsStateWithLifecycle()
@@ -1678,7 +1624,9 @@ private fun IsolatedProfileTab(
         onRequestNotificationPermission = onRequestNotificationPermission,
         hasBluetoothPermission = hasBluetoothPermission,
         onRequestBluetoothPermission = onRequestBluetoothPermission,
-        onCheckForUpdates = onCheckForUpdates
+        onCheckForUpdates = onCheckForUpdates,
+        availableUpdate = availableUpdate,
+        onShowUpdate = onShowUpdate
     )
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "music-player-pc"
-version = "0.1.5"
+version = "0.1.6"
 description = "Music Player PC — low-RAM desktop client with floating island"
 authors = ["MusicPlayer Team"]
 edition = "2021"

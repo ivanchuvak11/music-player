@@ -52,6 +52,10 @@ import com.musicplayer.android.R
 import com.musicplayer.android.core.audio.AudioCacheManager
 import com.musicplayer.android.core.audio.AudioEffectsState
 import com.musicplayer.android.core.network.AppUpdateManager
+import com.musicplayer.android.core.network.AppReleaseInfo
+import com.musicplayer.android.ui.components.CurrentReleaseNotesDialog
+import com.musicplayer.android.ui.components.ReleaseNotesList
+import com.musicplayer.android.ui.components.rememberUpdateNotes
 import com.musicplayer.android.core.overlay.OverlayPillService
 import com.musicplayer.android.ui.theme.AppAppearanceStore
 import com.musicplayer.android.ui.theme.AppearanceSettings
@@ -88,7 +92,9 @@ fun ProfileScreen(
     onRequestNotificationPermission: (() -> Unit)? = null,
     hasBluetoothPermission: Boolean = true,
     onRequestBluetoothPermission: (() -> Unit)? = null,
-    onCheckForUpdates: (() -> Unit)? = null
+    onCheckForUpdates: (() -> Unit)? = null,
+    availableUpdate: AppReleaseInfo? = null,
+    onShowUpdate: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -933,6 +939,45 @@ fun ProfileScreen(
             }
         }
 
+        // Update availability and source release notes are visible without dismissing the user's current screen.
+        item(key = "profile_updates") {
+            Surface(
+                color = DarkRefTheme.SurfaceCard,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.update_section_title), color = DarkRefTheme.TextPrimary,
+                        fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.update_current_version, appVersionName),
+                        color = DarkRefTheme.TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                    if (availableUpdate != null) {
+                        Text(stringResource(R.string.update_available_version, availableUpdate.tagName),
+                            color = DarkRefTheme.AccentAmber, fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.update_whats_new),
+                            color = DarkRefTheme.TextPrimary, fontWeight = FontWeight.SemiBold)
+                        ReleaseNotesList(rememberUpdateNotes(availableUpdate.changelog))
+                        if (onShowUpdate != null) {
+                            TextButton(onClick = onShowUpdate, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text(stringResource(R.string.update_open_details))
+                            }
+                        }
+                    } else {
+                        Text(stringResource(R.string.update_section_hint), color = DarkRefTheme.TextSecondary,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (onCheckForUpdates != null) {
+                        TextButton(onClick = onCheckForUpdates, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text(stringResource(R.string.update_check))
+                        }
+                    }
+                    TextButton(onClick = { showVersionChangelogDialog = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text(stringResource(R.string.update_whats_new_version, appVersionName))
+                    }
+                }
+            }
+        }
+
         // 4. DISCREET SERVER + VERSION FOOTER (tap to view What's New & check for updates)
         item(key = "profile_server_footer") {
             Row(
@@ -940,6 +985,7 @@ fun ProfileScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .clickable { showVersionChangelogDialog = true }
+                    .heightIn(min = 48.dp)
                     .padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -1001,78 +1047,10 @@ fun ProfileScreen(
     }
 
     if (showVersionChangelogDialog) {
-        AlertDialog(
-            onDismissRequest = { showVersionChangelogDialog = false },
-            containerColor = DarkRefTheme.SurfaceCard,
-            shape = RoundedCornerShape(22.dp),
-            title = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Що нового у v$appVersionName",
-                        color = DarkRefTheme.TextPrimary,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 18.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = { showVersionChangelogDialog = false },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Закрити",
-                            tint = DarkRefTheme.TextSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AppUpdateManager.CURRENT_CHANGELOG_ITEMS.forEach { item ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Text(
-                                text = "•",
-                                color = DarkRefTheme.AccentAmber,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                            Text(
-                                text = item,
-                                color = DarkRefTheme.TextSecondary,
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                if (onCheckForUpdates != null) {
-                    TextButton(onClick = {
-                        showVersionChangelogDialog = false
-                        onCheckForUpdates()
-                    }) {
-                        Text(
-                            text = "Перевірити оновлення",
-                            color = DarkRefTheme.AccentAmber,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
+        CurrentReleaseNotesDialog(
+            version = appVersionName,
+            onDismiss = { showVersionChangelogDialog = false },
+            onCheckForUpdates = onCheckForUpdates
         )
     }
 

@@ -70,6 +70,7 @@ jobs:
             TAG_NAME="$DISPATCH_TAG"
           fi
           [[ "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test -s "release-notes/${TAG_NAME}.md"
           APK="android/app/build/outputs/apk/release/app-release.apk"
           BUILDTOOLS="$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           test -x "$BUILDTOOLS"
@@ -112,7 +113,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          generate_release_notes: true
+          name: Music Player Android ${{ env.RELEASE_TAG }}
+          generate_release_notes: false
+          body_path: release-notes/${{ env.RELEASE_TAG }}.md
           make_latest: true
           files: |
             release-assets/*.apk

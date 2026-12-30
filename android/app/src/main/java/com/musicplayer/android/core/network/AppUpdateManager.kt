@@ -47,13 +47,6 @@ object AppUpdateManager {
     private const val MAX_APK_BYTES = 200L * 1024L * 1024L
     const val GITHUB_RELEASES_API = "https://api.github.com/repos/ivanchuvak11/music-player-android/releases/latest"
 
-    val CURRENT_CHANGELOG_ITEMS: List<String> = listOf(
-        "Повністю переведено SoundCloud на пряме відтворення з пристрою (без 404/429 лімітів бекенда)",
-        "Автоматичний повний YouTube-трек замість 30-секундних Go+ прев'ю та FairPlay DRM (SAMPLE-AES)",
-        "Передзавантаження наступних SoundCloud-треків у черзі для миттєвого перемикання",
-        "Острівець поверх додатків та оптимізації RAM із версії 1.1.3"
-    )
-
     fun shouldShowWhatsNew(context: Context): Boolean {
         val current = getCurrentVersionName(context)
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -209,7 +202,7 @@ object AppUpdateManager {
                     AppReleaseInfo(
                         tagName = tagName,
                         versionName = remoteVersion,
-                        changelog = json.optString("body", "").trim().ifBlank { "Нова версія застосунку." },
+                        changelog = json.optString("body", "").trim(),
                         apkDownloadUrl = selected.downloadUrl,
                         apkSizeBytes = selected.sizeBytes
                     )
