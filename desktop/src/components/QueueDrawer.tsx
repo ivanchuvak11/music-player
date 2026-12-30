@@ -39,6 +39,10 @@ export const QueueDrawer: React.FC = () => {
     const onDocDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (!drawerRef.current || drawerRef.current.contains(target)) return;
+      // Home has a real side-by-side queue at this width. Keep the queue open
+      // while users interact with cards, so mousedown does not resize a target
+      // before click and keyboard activation still reach the intended item.
+      if (window.innerWidth > 590 && target?.closest('.app-main > .home-page')) return;
       if (target?.closest('[aria-label="Черга відтворення"], [aria-label="Черга"], .search-popover, .bottom-dock')) return;
       setQueueOpen(false);
     };

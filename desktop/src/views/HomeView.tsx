@@ -309,33 +309,35 @@ export const HomeView: React.FC = () => {
                     key={pl.id}
                     className={`curated-card-rich ${isSelected ? 'active' : ''}`}
                     style={{
-                      background: `linear-gradient(135deg, ${pl.gradient[0]}dd, ${pl.gradient[1]}99)`,
+                      background: `linear-gradient(180deg, rgba(10, 12, 18, 0.04), rgba(10, 12, 18, 0.40)), linear-gradient(135deg, ${pl.gradient[0]}f2, ${pl.gradient[1]}b8)`,
                     }}
                   >
-                    <button
-                      type="button"
-                      className="home-curated-main"
-                      aria-label={`Відкрити ${pl.title}`}
-                      aria-expanded={isSelected}
-                      onClick={() => void openCollection(col)}
-                    >
+                    <div className="home-curated-top">
                       <span className="curated-icon-badge" aria-hidden="true">
                         <AppIcon name={pl.iconId} size={20} />
                       </span>
-                      <span className="home-curated-meta">
-                        <span className="curated-rich-title">{pl.title}</span>
-                        <span className="curated-rich-desc" title={pl.description}>{pl.description}</span>
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        className="curated-play-btn"
+                        aria-label={'Запустити ' + pl.title}
+                        title={'Слухати «' + pl.title + '»'}
+                        disabled={isBusy}
+                        onClick={() => void quickPlayCollection(col)}
+                      >
+                        {isBusy ? <IconRefresh size={15} className="spin-icon" /> : <IconPlay size={15} />}
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      className="curated-play-btn"
-                      aria-label={`Запустити ${pl.title}`}
-                      title={`Слухати «${pl.title}»`}
-                      disabled={isBusy}
-                      onClick={() => void quickPlayCollection(col)}
+                      className="home-curated-main"
+                      aria-label={'Відкрити ' + pl.title}
+                      aria-expanded={isSelected}
+                      onClick={() => void openCollection(col)}
                     >
-                      {isBusy ? <IconRefresh size={15} className="spin-icon" /> : <IconPlay size={15} />}
+                      <span className="home-curated-meta">
+                        <span className="curated-rich-title" title={pl.title}>{pl.title}</span>
+                        <span className="curated-rich-desc" title={pl.description}>{pl.description}</span>
+                      </span>
                     </button>
                   </div>
                 );
@@ -481,7 +483,6 @@ export const HomeView: React.FC = () => {
                 ['all', 'Усі'],
                 ['youtube', 'YouTube'],
                 ['soundcloud', 'SoundCloud'],
-                ['radio', 'Радіо'],
               ] as const
             ).map(([k, lbl]) => (
               <button key={k} className={`chip ${sourceFilter === k ? 'active' : ''}`} onClick={() => setSourceFilter(k)}>
