@@ -190,4 +190,18 @@
     <string name="search_history_title">Історія пошуку</string>
     <string name="search_history_clear">Очистити</string>
     <string name="search_history_remove">Видалити</string>
+    <string name="home_featured_title">Популярне зараз</string>
+    <string name="home_play_all">Грати всі</string>
+    <string name="home_discover_music">Відкрий музику</string>
+    <string name="home_discovery_playlists">Готові плейлисти</string>
+    <string name="home_discovery_genres">Жанри та настрій</string>
+    <string name="home_discovery_playlists_hint">Підбірки, які можна слухати одразу</string>
+    <string name="home_discovery_genres_hint">Знайди музику за стилем або настроєм</string>
+    <string name="home_discovery_playlists_empty">Поки немає готових добірок</string>
+    <string name="home_discovery_genres_empty">Поки немає доступних жанрів</string>
+    <string name="home_open_youtube_playlists">Плейлисти YouTube</string>
+    <string name="home_open_playlist">Відкрити плейлист «%1$s»</string>
+    <string name="home_play_playlist">Грати плейлист «%1$s»</string>
+    <string name="home_open_genre">Відкрити жанр «%1$s»</string>
+
 </resources>

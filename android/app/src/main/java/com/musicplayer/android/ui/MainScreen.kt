@@ -710,6 +710,9 @@ fun AppShell() {
     val homeListState = rememberLazyListState()
     val featuredRowState = rememberLazyListState()
     val similarRowState = rememberLazyListState()
+    var homeDiscoveryMode by rememberSaveable { mutableStateOf(HomeDiscoveryMode.PLAYLISTS) }
+    val homePlaylistRowState = rememberLazyListState()
+    val homeGenreRowState = rememberLazyListState()
     val radioListState = rememberLazyListState()
     val onDeviceListState = rememberLazyListState()
     val favoritesListState = rememberLazyListState()
@@ -865,6 +868,10 @@ fun AppShell() {
                             homeListState = homeListState,
                             featuredRowState = featuredRowState,
                             similarRowState = similarRowState,
+                            discoveryMode = homeDiscoveryMode,
+                            onDiscoveryModeChange = { homeDiscoveryMode = it },
+                            playlistRowState = homePlaylistRowState,
+                            genreRowState = homeGenreRowState,
                             listContentPadding = listContentPadding,
                             viewModel = viewModel,
                             onOpenExternalPlaylists = { showExternalPlaylistsDialog = true },

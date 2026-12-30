@@ -32,6 +32,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import com.musicplayer.android.R
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -241,135 +244,64 @@ fun FeaturedTrackCard(
     isCurrentTrack: Boolean = false,
     isPlayingThisTrack: Boolean = false,
     modifier: Modifier = Modifier,
-    size: Dp = 152.dp
+    cardWidth: Dp = 300.dp,
+    artworkSize: Dp = 64.dp
 ) {
-    val artShape = RoundedCornerShape(14.dp)
-    Column(
+    val shape = RoundedCornerShape(14.dp)
+    val action = stringResource(if (isPlayingThisTrack) R.string.btn_pause else R.string.btn_play)
+    // The entire card is one play/pause target; the visible badge is not a duplicate action.
+    Row(
         modifier = modifier
-            .width(size)
-            .clip(artShape)
-            .clickable { onPlay() }
-    ) {
-        // Pure unobstructed square cover art (vinyl sleeve fallback when art missing)
-        Box(
-            modifier = Modifier
-                .size(size)
-                .clip(artShape)
-                .then(
-                    if (isCurrentTrack) {
-                        Modifier.border(
-                            width = 1.5.dp,
-                            color = DarkRefTheme.AccentAmber,
-                            shape = artShape
-                        )
-                    } else {
-                        Modifier.border(
-                            width = 0.75.dp,
-                            color = DarkRefTheme.HairlineBorder,
-                            shape = artShape
-                        )
-                    }
-                )
-        ) {
-            VinylSleeveArtworkPlaceholder(
-                seedHash = track.id.hashCode(),
-                isLiveStream = track.isLiveStream,
-                iconSize = 42.dp
+            .width(cardWidth)
+            .heightIn(min = 78.dp)
+            .clip(shape)
+            .background(DarkRefTheme.SurfaceCard)
+            .border(
+                width = if (isCurrentTrack) 1.5.dp else 1.dp,
+                color = if (isCurrentTrack) DarkRefTheme.AccentAmber else DarkRefTheme.HairlineBorder,
+                shape = shape
             )
-
-            if (!track.artworkUrl.isNullOrBlank()) {
-                val context = LocalContext.current
-                val candidates = remember(track.artworkUrl) {
-                    buildHighResArtworkCandidates(track.artworkUrl, preferMaxRes = true)
-                }
-                var candidateIndex by remember(candidates) { mutableStateOf(0) }
-                val activeUrl = candidates.getOrElse(candidateIndex) { track.artworkUrl }
-                val request = remember(activeUrl) {
-                    ImageRequest.Builder(context)
-                        .data(activeUrl)
-                        .size(900, 900)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .crossfade(false)
-                        .build()
-                }
-
-                AsyncImage(
-                    model = request,
-                    contentDescription = track.title,
-                    contentScale = ContentScale.Crop,
-                    onError = {
-                        if (candidateIndex + 1 < candidates.size) {
-                            candidateIndex++
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            if (isPlayingThisTrack) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(DarkRefTheme.AccentAmber)
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "Грає",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = DarkRefTheme.OnAccent
-                    )
-                }
-            }
-
-            // Compact Play / Pause badge tucked cleanly in bottom-end corner
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (isCurrentTrack) DarkRefTheme.PrimaryCtaBg
-                        else Color(0xCC111216)
-                    )
-                    .border(
-                        width = 0.75.dp,
-                        color = if (isCurrentTrack) Color.Transparent else DarkRefTheme.HairlineBorder,
-                        shape = CircleShape
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (isPlayingThisTrack) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlayingThisTrack) "Pause" else "Play",
-                    tint = if (isCurrentTrack) DarkRefTheme.PrimaryCtaFg else Color(0xFFF3EFE6),
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            .clickable(role = Role.Button, onClickLabel = action, onClick = onPlay)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TrackArtwork(
+            artworkUrl = track.artworkUrl,
+            isLiveStream = track.isLiveStream,
+            size = artworkSize,
+            shape = RoundedCornerShape(10.dp),
+            seedHash = track.id.hashCode()
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = track.title,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                color = if (isCurrentTrack) DarkRefTheme.AccentAmber else DarkRefTheme.TextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = track.artist,
+                fontSize = 12.sp,
+                color = DarkRefTheme.TextSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Editorial metadata cleanly placed BELOW the artwork
-        Text(
-            text = track.title,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 13.5.sp,
-            color = if (isCurrentTrack) DarkRefTheme.AccentAmber else DarkRefTheme.TextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = track.artist,
-            fontSize = 12.sp,
-            color = DarkRefTheme.TextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Box(
+            modifier = Modifier.size(36.dp)
+                .clip(CircleShape)
+                .background(if (isCurrentTrack) DarkRefTheme.PrimaryCtaBg else DarkRefTheme.SurfaceCardElevated),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isPlayingThisTrack) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint = if (isCurrentTrack) DarkRefTheme.PrimaryCtaFg else DarkRefTheme.TextPrimary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
