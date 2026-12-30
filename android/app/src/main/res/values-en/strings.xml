@@ -225,4 +225,7 @@
     <string name="chart_find_region">Find country or code</string>
     <string name="chart_no_region">No matching region</string>
     <string name="chart_close">Close</string>
+    <string name="home_featured_local_title">From your library</string>
+    <string name="home_discovery_show_all">Show all (%1$d)</string>
+    <string name="home_discovery_show_less">Show less</string>
 </resources>

@@ -76,7 +76,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import coil.compose.AsyncImage
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -711,8 +710,8 @@ fun AppShell() {
     val featuredRowState = rememberLazyListState()
     val similarRowState = rememberLazyListState()
     var homeDiscoveryMode by rememberSaveable { mutableStateOf(HomeDiscoveryMode.PLAYLISTS) }
-    val homePlaylistRowState = rememberLazyListState()
-    val homeGenreRowState = rememberLazyListState()
+    var homePlaylistsExpanded by rememberSaveable { mutableStateOf(false) }
+    var homeGenresExpanded by rememberSaveable { mutableStateOf(false) }
     val radioListState = rememberLazyListState()
     val onDeviceListState = rememberLazyListState()
     val favoritesListState = rememberLazyListState()
@@ -794,12 +793,8 @@ fun AppShell() {
         focusManager.clearFocus()
     }
 
-    val density = LocalDensity.current
-    var headerHeightPx by remember { mutableIntStateOf(0) }
-    val headerHeightDp = if (headerHeightPx > 0) with(density) { headerHeightPx.toDp() } else 76.dp
-
     val listContentPadding = PaddingValues(
-        top = headerHeightDp + 8.dp,
+        top = 8.dp,
         bottom = 14.dp,
         start = 16.dp,
         end = 16.dp
@@ -812,402 +807,203 @@ fun AppShell() {
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // VIEWPORT: Scrollable content underneath + Frosted-glass TopBar overlay
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                // MAIN CONTENT BY SELECTED TAB OR SEARCH
-            if (isSearchExpanded) {
-                SearchScreen(
-                    unifiedSearchQuery = unifiedSearchQuery,
-                    searchUiResults = searchUiResults,
-                    searchSourceFilter = searchSourceFilter,
-                    currentOrRememberedTrack = currentOrRememberedTrack,
-                    isPlaybackPlaying = isPlaybackPlaying,
-                    favoriteTrackIds = favoriteTrackIds,
-                    searchListState = searchListState,
-                    listContentPadding = listContentPadding,
-                    keyboardController = keyboardController,
-                    focusManager = focusManager,
-                    viewModel = viewModel,
-                    hasAudioPermission = hasAudioPermission,
-                    onRequestAudioPermission = requestAudioPermissionExplicitly,
-                    onSearchSourceFilterChange = { changeSearchInput(searchInput, it) },
-                    onQueryChange = { changeSearch(it) },
-                    onOpenExternalPlaylists = { showExternalPlaylistsDialog = true },
-                    onOpenNowPlaying = { showNowPlayingSheet = true },
-                    onAddTrackToPlaylist = { track -> tracksToAddToPlaylist = listOf(track) },
-                    onPlaySimilar = { track -> similarTracksSeedTrack = track },
-                    handleTrackPlayPause = handleTrackPlayPause,
-                    playOnlineSafely = playOnlineSafely
-                )
-            } else {
-                Crossfade(
-                    targetState = currentTab,
-                    animationSpec = tween(170),
-                    label = "MainTabCrossfade"
-                ) { activeTab ->
-                    when (activeTab) {
-                    NavigationTab.HOME -> {
-                        HomeScreen(
-                            trendingOnlineTracks = trendingOnlineTracks,
-                            localTracks = localTracks,
-                            playHistory = playHistory,
-                            homeSimilarTracks = homeSimilarTracks,
-                            homeSimilarSeedTitle = homeSimilarSeedTitle,
-                            isHomeSimilarLoading = isHomeSimilarLoading,
-                            curatedPlaylists = curatedPlaylists,
-                            currentOrRememberedTrack = currentOrRememberedTrack,
-                            isPlaybackPlaying = isPlaybackPlaying,
-                            isOnline = isOnline,
-                            favoriteTrackIds = favoriteTrackIds,
-                            downloadedTrackIds = downloadedTrackIds,
-                            homeListState = homeListState,
-                            featuredRowState = featuredRowState,
-                            similarRowState = similarRowState,
-                            discoveryMode = homeDiscoveryMode,
-                            onDiscoveryModeChange = { homeDiscoveryMode = it },
-                            playlistRowState = homePlaylistRowState,
-                            genreRowState = homeGenreRowState,
-                            listContentPadding = listContentPadding,
-                            viewModel = viewModel,
-                            onOpenExternalPlaylists = { showExternalPlaylistsDialog = true },
-                            onOpenNowPlaying = { showNowPlayingSheet = true },
-                            handleTrackPlayPause = handleTrackPlayPause,
-                            playOnlineSafely = playOnlineSafely
-                        )
-                    }
-
-                    NavigationTab.RADIO -> {
-                        RadioScreen(
-                            stations = MainPlayerViewModel.DEFAULT_UA_RADIO_STATIONS,
-                            currentRadioIndex = currentRadioIndex,
-                            currentPlayingTrack = currentPlayingTrack,
-                            isPlaybackPlaying = isPlaybackPlaying,
-                            radioListState = radioListState,
-                            headerHeightDp = headerHeightDp,
-                            listContentPadding = listContentPadding,
-                            viewModel = viewModel,
-                            onRadioIndexChange = { currentRadioIndex = it },
-                            playOnlineSafely = playOnlineSafely
-                        )
-                    }
-
-                    NavigationTab.LIBRARY -> {
-                        LibraryScreen(
-                            context = context,
-                            librarySubTab = librarySubTab,
-                            librarySearchQuery = librarySearchQuery,
-                            isLibrarySearchVisible = isLibrarySearchVisible,
-                            trackSortOrder = trackSortOrder,
-                            isMultiSelectMode = isMultiSelectMode,
-                            selectedTrackIds = selectedTrackIds,
-                            expandedPlaylistId = expandedPlaylistId,
-                            newPlaylistNameInput = newPlaylistNameInput,
-                            onDeviceTrackEntries = onDeviceTrackEntries,
-                            filteredOnDeviceTracks = filteredOnDeviceTracks,
-                            selectedOnDeviceTracks = selectedOnDeviceTracks,
-                            downloadedOnDeviceIdSet = downloadedOnDeviceIdSet,
-                            downloadedTrackIds = downloadedTrackIds,
-                            localFavorites = localFavorites,
-                            sortedFavorites = sortedFavorites,
-                            favoriteTrackIds = favoriteTrackIds,
-                            localPlaylists = localPlaylists,
-                            currentOrRememberedTrack = currentOrRememberedTrack,
-                            isPlaybackPlaying = isPlaybackPlaying,
-                            onDeviceListState = onDeviceListState,
-                            favoritesListState = favoritesListState,
-                            playlistsListState = playlistsListState,
-                            headerHeightDp = headerHeightDp,
-                            listContentPadding = listContentPadding,
-                            viewModel = viewModel,
-                            hasAudioPermission = hasAudioPermission,
-                            onRequestAudioPermission = requestAudioPermissionExplicitly,
-                            onLibrarySubTabChange = { librarySubTab = it },
-                            onLibrarySearchQueryChange = { librarySearchQuery = it },
-                            onSetLibrarySearchVisible = { isLibrarySearchVisible = it },
-                            onTrackSortOrderChange = { trackSortOrder = it },
-                            onToggleMultiSelect = { isMultiSelectMode = !isMultiSelectMode },
-                            onSetMultiSelectMode = { isMultiSelectMode = it },
-                            onSelectedTrackIdsChange = { selectedTrackIds = it },
-                            onExpandedPlaylistIdChange = { expandedPlaylistId = it },
-                            onNewPlaylistNameChange = { newPlaylistNameInput = it },
-                            onRequestDeleteTracks = { pendingDeleteTracks = it },
-                            onRequestDeletePlaylist = { pendingDeletePlaylist = it },
-                            onAddTracksToPlaylist = { tracksToAddToPlaylist = it },
-                            onPlaySimilar = { similarTracksSeedTrack = it },
-                            onOpenExternalPlaylists = { showExternalPlaylistsDialog = true },
-                            onOpenNowPlaying = { showNowPlayingSheet = true },
-                            handleTrackPlayPause = handleTrackPlayPause
-                        )
-                    }
-
-                    NavigationTab.PROFILE -> {
-                        val serverHostLabel = remember {
-                            viewModel.getBaseUrl()
-                                .removePrefix("http://")
-                                .removePrefix("https://")
-                                .trimEnd('/')
-                        }
-                        IsolatedProfileTab(
-                            viewModel = viewModel,
-                            currentUser = currentUser,
-                            isOnline = isOnline,
-                            serverHostLabel = serverHostLabel,
-                            favoritesCount = localFavorites.size,
-                            playlistsCount = localPlaylists.size,
-                            downloadedCount = downloadedTrackIds.size,
-                            localTracksCount = localTracks.size,
-                            audioEffectsState = audioEffectsState,
-                            contentPadding = listContentPadding,
-                            onOpenAccount = { showAccountDialog = true },
-                            onOpenEqualizer = { showEqualizerDialog = true },
-                            onOpenFavorites = {
-                                librarySubTab = LibrarySubTab.FAVORITES
-                                currentTab = NavigationTab.LIBRARY
-                            },
-                            onOpenPlaylists = {
-                                librarySubTab = LibrarySubTab.PLAYLISTS
-                                currentTab = NavigationTab.LIBRARY
-                            },
-                            onOpenOnDeviceLibrary = {
-                                librarySubTab = LibrarySubTab.ON_DEVICE
-                                currentTab = NavigationTab.LIBRARY
-                            },
-                            hasNotificationPermission = hasNotificationPermission,
-                            onRequestNotificationPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                requestNotificationPermissionExplicitly
-                            } else {
-                                null
-                            },
-                            hasBluetoothPermission = hasBluetoothPermission,
-                            onRequestBluetoothPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                requestBluetoothPermissionExplicitly
-                            } else {
-                                null
-                            },
-                            onCheckForUpdates = {
-                                coroutineScope.launch {
-                                    val release = AppUpdateManager.checkForUpdate(context, force = true)
-                                    if (release != null) {
-                                        availableRelease = release
-                                    } else {
-                                        Toast.makeText(context, "Встановлено останню версію", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }
-                        )
-                    }
-                    }
-                }
-            }
-            }
-
-            // TRANSLUCENT GRADIENT TOP HEADER (seamless frosted-glass fade over scrolled content, 120fps across all Android versions)
-            val isSearchHeaderOpen = isSearchExpanded
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .onSizeChanged { headerHeightPx = it.height }
-                    .background(
-                        Brush.verticalGradient(
-                            0.00f to DarkRefTheme.BackgroundDark.copy(alpha = if (isSearchHeaderOpen) 0.97f else 0.93f),
-                            0.74f to DarkRefTheme.BackgroundDark.copy(alpha = if (isSearchHeaderOpen) 0.92f else 0.76f),
-                            1.00f to Color.Transparent
-                        )
-                    )
-                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp)
-            ) {
-                AppTopBar(
-                    currentUser = currentUser,
-                    isOnline = isOnline,
-                    onAccountClick = { showAccountDialog = true },
-                    tabTitle = currentTabTitle,
-                    subtitle = currentTabSubtitle,
-                    isSearchExpanded = isSearchExpanded,
-                    hasActiveSearchSession = unifiedSearchQuery.isNotBlank(),
-                    onSearchToggleClick = {
-                        if (isSearchExpanded) {
-                            isSearchExpanded = false
-                            keyboardController?.hide()
-                            focusManager.clearFocus()
-                        } else {
-                            isSearchExpanded = true
-                        }
-                    }
-                )
-
-                AnimatedVisibility(
-                    visible = isSearchExpanded,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
+        // Header and content are laid out in separate bounds; no translucent overlap.
+        MainContentViewport(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            header = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(DarkRefTheme.BackgroundDark)
+                        .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(
-                            value = searchInput,
-                            onValueChange = { value ->
-                                // Losing focus can finish composition after the field was closed.
-                                if (isSearchExpanded || searchInput.text.isNotEmpty()) changeSearchInput(value)
-                            },
-                            placeholder = {
-                                Text(
-                                    stringResource(R.string.search_placeholder),
-                                    fontSize = 13.5.sp,
-                                    color = DarkRefTheme.TextMuted
-                                )
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp, bottom = 2.dp)
-                                .focusRequester(searchFocusRequester),
-                            shape = RoundedCornerShape(14.dp),
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(
-                                onSearch = {
-                                    // Gboard can send the explicit search action with the word still composing.
-                                    if (searchInput.composition != null) {
-                                        changeSearchInput(searchInput.copy(composition = null))
-                                    }
-                                    val trimmed = searchInput.text.trim()
-                                    if (trimmed.isNotBlank()) {
-                                        viewModel.saveSearchToHistory(trimmed)
-                                    }
-                                    keyboardController?.hide()
-                                    focusManager.clearFocus()
-                                }
-                            ),
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = null,
-                                    tint = if (unifiedSearchQuery.isNotEmpty()) DarkRefTheme.AccentAmber else DarkRefTheme.TextSecondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            },
-                            trailingIcon = {
-                                IconButton(onClick = {
-                                    if (unifiedSearchQuery.isNotEmpty()) {
-                                        changeSearch("")
-                                    } else {
-                                        isSearchExpanded = false
-                                        keyboardController?.hide()
-                                        focusManager.clearFocus()
-                                    }
-                                }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = if (unifiedSearchQuery.isNotEmpty()) "Очистити запит" else "Закрити пошук",
-                                        tint = DarkRefTheme.TextSecondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = DarkRefTheme.TextPrimary,
-                                unfocusedTextColor = DarkRefTheme.TextPrimary,
-                                focusedContainerColor = DarkRefTheme.SurfaceCard,
-                                unfocusedContainerColor = DarkRefTheme.SurfaceCard,
-                                focusedBorderColor = DarkRefTheme.AccentAmber,
-                                unfocusedBorderColor = DarkRefTheme.HairlineBorder,
-                                cursorColor = DarkRefTheme.AccentAmber
-                            )
-                        )
+                    AppTopBar(
+                        currentUser = currentUser,
+                        isOnline = isOnline,
+                        onAccountClick = { showAccountDialog = true },
+                        tabTitle = currentTabTitle,
+                        subtitle = currentTabSubtitle,
+                        isSearchExpanded = isSearchExpanded,
+                        hasActiveSearchSession = unifiedSearchQuery.isNotBlank(),
+                        onSearchToggleClick = {
+                            if (isSearchExpanded) {
+                                isSearchExpanded = false
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                            } else {
+                                isSearchExpanded = true
+                            }
+                        }
+                    )
 
-                        if (unifiedSearchQuery.isBlank() && searchHistory.isNotEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = DarkRefTheme.SurfaceCardElevated,
-                                border = BorderStroke(1.dp, DarkRefTheme.HairlineBorder),
+                    AnimatedVisibility(
+                        visible = isSearchExpanded,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = searchInput,
+                                onValueChange = { value ->
+                                    // Losing focus can finish composition after the field was closed.
+                                    if (isSearchExpanded || searchInput.text.isNotEmpty()) changeSearchInput(value)
+                                },
+                                placeholder = {
+                                    Text(
+                                        stringResource(R.string.search_placeholder),
+                                        fontSize = 13.5.sp,
+                                        color = DarkRefTheme.TextMuted
+                                    )
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 8.dp, bottom = 2.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.search_history_title),
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = DarkRefTheme.TextSecondary
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.search_history_clear),
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = DarkRefTheme.AccentAmber,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .clickable { viewModel.clearSearchHistory() }
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .focusRequester(searchFocusRequester),
+                                shape = RoundedCornerShape(14.dp),
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        // Gboard can send the explicit search action with the word still composing.
+                                        if (searchInput.composition != null) {
+                                            changeSearchInput(searchInput.copy(composition = null))
+                                        }
+                                        val trimmed = searchInput.text.trim()
+                                        if (trimmed.isNotBlank()) {
+                                            viewModel.saveSearchToHistory(trimmed)
+                                        }
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus()
+                                    }
+                                ),
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = if (unifiedSearchQuery.isNotEmpty()) DarkRefTheme.AccentAmber else DarkRefTheme.TextSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = {
+                                        if (unifiedSearchQuery.isNotEmpty()) {
+                                            changeSearch("")
+                                        } else {
+                                            isSearchExpanded = false
+                                            keyboardController?.hide()
+                                            focusManager.clearFocus()
+                                        }
+                                    }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = if (unifiedSearchQuery.isNotEmpty()) "Очистити запит" else "Закрити пошук",
+                                            tint = DarkRefTheme.TextSecondary,
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = DarkRefTheme.TextPrimary,
+                                    unfocusedTextColor = DarkRefTheme.TextPrimary,
+                                    focusedContainerColor = DarkRefTheme.SurfaceCard,
+                                    unfocusedContainerColor = DarkRefTheme.SurfaceCard,
+                                    focusedBorderColor = DarkRefTheme.AccentAmber,
+                                    unfocusedBorderColor = DarkRefTheme.HairlineBorder,
+                                    cursorColor = DarkRefTheme.AccentAmber
+                                )
+                            )
+
+                            if (unifiedSearchQuery.isBlank() && searchHistory.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = DarkRefTheme.SurfaceCardElevated,
+                                    border = BorderStroke(1.dp, DarkRefTheme.HairlineBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp, bottom = 2.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
                                     ) {
-                                        items(
-                                            items = searchHistory.take(6),
-                                            key = { "hist_$it" }
-                                        ) { historyItem ->
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = DarkRefTheme.SurfaceCard,
-                                                border = BorderStroke(1.dp, DarkRefTheme.HairlineBorder)
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.search_history_title),
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = DarkRefTheme.TextSecondary
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.search_history_clear),
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = DarkRefTheme.AccentAmber,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clickable { viewModel.clearSearchHistory() }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            items(
+                                                items = searchHistory.take(6),
+                                                key = { "hist_$it" }
+                                            ) { historyItem ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = DarkRefTheme.SurfaceCard,
+                                                    border = BorderStroke(1.dp, DarkRefTheme.HairlineBorder)
                                                 ) {
                                                     Row(
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(6.dp))
-                                                            .clickable {
-                                                                changeSearch(historyItem)
-                                                                viewModel.saveSearchToHistory(historyItem)
-                                                            }
-                                                            .padding(top = 2.dp, bottom = 2.dp, end = 4.dp)
+                                                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
                                                     ) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.History,
-                                                            contentDescription = null,
-                                                            tint = DarkRefTheme.AccentAmber,
-                                                            modifier = Modifier.size(14.dp)
-                                                        )
-                                                        Spacer(modifier = Modifier.width(6.dp))
-                                                        Text(
-                                                            text = historyItem,
-                                                            fontSize = 12.5.sp,
-                                                            color = DarkRefTheme.TextPrimary,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.widthIn(max = 160.dp)
-                                                        )
-                                                    }
-                                                    IconButton(
-                                                        onClick = { viewModel.removeSearchHistoryItem(historyItem) },
-                                                        modifier = Modifier.size(24.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Close,
-                                                            contentDescription = stringResource(R.string.search_history_remove),
-                                                            tint = DarkRefTheme.TextMuted,
-                                                            modifier = Modifier.size(13.dp)
-                                                        )
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .clickable {
+                                                                    changeSearch(historyItem)
+                                                                    viewModel.saveSearchToHistory(historyItem)
+                                                                }
+                                                                .padding(top = 2.dp, bottom = 2.dp, end = 4.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.History,
+                                                                contentDescription = null,
+                                                                tint = DarkRefTheme.AccentAmber,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(6.dp))
+                                                            Text(
+                                                                text = historyItem,
+                                                                fontSize = 12.5.sp,
+                                                                color = DarkRefTheme.TextPrimary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.widthIn(max = 160.dp)
+                                                            )
+                                                        }
+                                                        IconButton(
+                                                            onClick = { viewModel.removeSearchHistoryItem(historyItem) },
+                                                            modifier = Modifier.size(24.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Close,
+                                                                contentDescription = stringResource(R.string.search_history_remove),
+                                                                tint = DarkRefTheme.TextMuted,
+                                                                modifier = Modifier.size(13.dp)
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1218,8 +1014,196 @@ fun AppShell() {
                         }
                     }
                 }
+            },
+            content = {
+                if (isSearchExpanded) {
+                    SearchScreen(
+                        unifiedSearchQuery = unifiedSearchQuery,
+                        searchUiResults = searchUiResults,
+                        searchSourceFilter = searchSourceFilter,
+                        currentOrRememberedTrack = currentOrRememberedTrack,
+                        isPlaybackPlaying = isPlaybackPlaying,
+                        favoriteTrackIds = favoriteTrackIds,
+                        searchListState = searchListState,
+                        listContentPadding = listContentPadding,
+                        keyboardController = keyboardController,
+                        focusManager = focusManager,
+                        viewModel = viewModel,
+                        hasAudioPermission = hasAudioPermission,
+                        onRequestAudioPermission = requestAudioPermissionExplicitly,
+                        onSearchSourceFilterChange = { changeSearchInput(searchInput, it) },
+                        onQueryChange = { changeSearch(it) },
+                        onOpenExternalPlaylists = { showExternalPlaylistsDialog = true },
+                        onOpenNowPlaying = { showNowPlayingSheet = true },
+                        onAddTrackToPlaylist = { track -> tracksToAddToPlaylist = listOf(track) },
+                        onPlaySimilar = { track -> similarTracksSeedTrack = track },
+                        handleTrackPlayPause = handleTrackPlayPause,
+                        playOnlineSafely = playOnlineSafely
+                    )
+                } else {
+                    Crossfade(
+                        targetState = currentTab,
+                        animationSpec = tween(170),
+                        label = "MainTabCrossfade"
+                    ) { activeTab ->
+                        when (activeTab) {
+                        NavigationTab.HOME -> {
+                            HomeScreen(
+                                trendingOnlineTracks = trendingOnlineTracks,
+                                localTracks = localTracks,
+                                playHistory = playHistory,
+                                homeSimilarTracks = homeSimilarTracks,
+                                homeSimilarSeedTitle = homeSimilarSeedTitle,
+                                isHomeSimilarLoading = isHomeSimilarLoading,
+                                curatedPlaylists = curatedPlaylists,
+                                currentOrRememberedTrack = currentOrRememberedTrack,
+                                isPlaybackPlaying = isPlaybackPlaying,
+                                isOnline = isOnline,
+                                favoriteTrackIds = favoriteTrackIds,
+                                downloadedTrackIds = downloadedTrackIds,
+                                homeListState = homeListState,
+                                featuredRowState = featuredRowState,
+                                similarRowState = similarRowState,
+                                discoveryMode = homeDiscoveryMode,
+                                onDiscoveryModeChange = { homeDiscoveryMode = it },
+                                playlistsExpanded = homePlaylistsExpanded,
+                                genresExpanded = homeGenresExpanded,
+                                onPlaylistsExpandedChange = { homePlaylistsExpanded = it },
+                                onGenresExpandedChange = { homeGenresExpanded = it },
+                                listContentPadding = listContentPadding,
+                                viewModel = viewModel,
+                                onOpenExternalPlaylists = { showExternalPlaylistsDialog = true },
+                                onOpenNowPlaying = { showNowPlayingSheet = true },
+                                handleTrackPlayPause = handleTrackPlayPause,
+                                playOnlineSafely = playOnlineSafely
+                            )
+                        }
+
+                        NavigationTab.RADIO -> {
+                            RadioScreen(
+                                stations = MainPlayerViewModel.DEFAULT_UA_RADIO_STATIONS,
+                                currentRadioIndex = currentRadioIndex,
+                                currentPlayingTrack = currentPlayingTrack,
+                                isPlaybackPlaying = isPlaybackPlaying,
+                                radioListState = radioListState,
+                                headerHeightDp = 0.dp,
+                                listContentPadding = listContentPadding,
+                                viewModel = viewModel,
+                                onRadioIndexChange = { currentRadioIndex = it },
+                                playOnlineSafely = playOnlineSafely
+                            )
+                        }
+
+                        NavigationTab.LIBRARY -> {
+                            LibraryScreen(
+                                context = context,
+                                librarySubTab = librarySubTab,
+                                librarySearchQuery = librarySearchQuery,
+                                isLibrarySearchVisible = isLibrarySearchVisible,
+                                trackSortOrder = trackSortOrder,
+                                isMultiSelectMode = isMultiSelectMode,
+                                selectedTrackIds = selectedTrackIds,
+                                expandedPlaylistId = expandedPlaylistId,
+                                newPlaylistNameInput = newPlaylistNameInput,
+                                onDeviceTrackEntries = onDeviceTrackEntries,
+                                filteredOnDeviceTracks = filteredOnDeviceTracks,
+                                selectedOnDeviceTracks = selectedOnDeviceTracks,
+                                downloadedOnDeviceIdSet = downloadedOnDeviceIdSet,
+                                downloadedTrackIds = downloadedTrackIds,
+                                localFavorites = localFavorites,
+                                sortedFavorites = sortedFavorites,
+                                favoriteTrackIds = favoriteTrackIds,
+                                localPlaylists = localPlaylists,
+                                currentOrRememberedTrack = currentOrRememberedTrack,
+                                isPlaybackPlaying = isPlaybackPlaying,
+                                onDeviceListState = onDeviceListState,
+                                favoritesListState = favoritesListState,
+                                playlistsListState = playlistsListState,
+                                headerHeightDp = 0.dp,
+                                listContentPadding = listContentPadding,
+                                viewModel = viewModel,
+                                hasAudioPermission = hasAudioPermission,
+                                onRequestAudioPermission = requestAudioPermissionExplicitly,
+                                onLibrarySubTabChange = { librarySubTab = it },
+                                onLibrarySearchQueryChange = { librarySearchQuery = it },
+                                onSetLibrarySearchVisible = { isLibrarySearchVisible = it },
+                                onTrackSortOrderChange = { trackSortOrder = it },
+                                onToggleMultiSelect = { isMultiSelectMode = !isMultiSelectMode },
+                                onSetMultiSelectMode = { isMultiSelectMode = it },
+                                onSelectedTrackIdsChange = { selectedTrackIds = it },
+                                onExpandedPlaylistIdChange = { expandedPlaylistId = it },
+                                onNewPlaylistNameChange = { newPlaylistNameInput = it },
+                                onRequestDeleteTracks = { pendingDeleteTracks = it },
+                                onRequestDeletePlaylist = { pendingDeletePlaylist = it },
+                                onAddTracksToPlaylist = { tracksToAddToPlaylist = it },
+                                onPlaySimilar = { similarTracksSeedTrack = it },
+                                onOpenExternalPlaylists = { showExternalPlaylistsDialog = true },
+                                onOpenNowPlaying = { showNowPlayingSheet = true },
+                                handleTrackPlayPause = handleTrackPlayPause
+                            )
+                        }
+
+                        NavigationTab.PROFILE -> {
+                            val serverHostLabel = remember {
+                                viewModel.getBaseUrl()
+                                    .removePrefix("http://")
+                                    .removePrefix("https://")
+                                    .trimEnd('/')
+                            }
+                            IsolatedProfileTab(
+                                viewModel = viewModel,
+                                currentUser = currentUser,
+                                isOnline = isOnline,
+                                serverHostLabel = serverHostLabel,
+                                favoritesCount = localFavorites.size,
+                                playlistsCount = localPlaylists.size,
+                                downloadedCount = downloadedTrackIds.size,
+                                localTracksCount = localTracks.size,
+                                audioEffectsState = audioEffectsState,
+                                contentPadding = listContentPadding,
+                                onOpenAccount = { showAccountDialog = true },
+                                onOpenEqualizer = { showEqualizerDialog = true },
+                                onOpenFavorites = {
+                                    librarySubTab = LibrarySubTab.FAVORITES
+                                    currentTab = NavigationTab.LIBRARY
+                                },
+                                onOpenPlaylists = {
+                                    librarySubTab = LibrarySubTab.PLAYLISTS
+                                    currentTab = NavigationTab.LIBRARY
+                                },
+                                onOpenOnDeviceLibrary = {
+                                    librarySubTab = LibrarySubTab.ON_DEVICE
+                                    currentTab = NavigationTab.LIBRARY
+                                },
+                                hasNotificationPermission = hasNotificationPermission,
+                                onRequestNotificationPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    requestNotificationPermissionExplicitly
+                                } else {
+                                    null
+                                },
+                                hasBluetoothPermission = hasBluetoothPermission,
+                                onRequestBluetoothPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    requestBluetoothPermissionExplicitly
+                                } else {
+                                    null
+                                },
+                                onCheckForUpdates = {
+                                    coroutineScope.launch {
+                                        val release = AppUpdateManager.checkForUpdate(context, force = true)
+                                        if (release != null) {
+                                            availableRelease = release
+                                        } else {
+                                            Toast.makeText(context, "Встановлено останню версію", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        }
+                    }
+                }
             }
-        }
+        )
 
         // BOTTOM DOCK (Contextual notification banner + MiniPlayer + BottomNavBar — solid surface, zero alpha overlay overdraw)
         Column(

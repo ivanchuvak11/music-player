@@ -164,8 +164,10 @@ fun HomeScreen(
     similarRowState: LazyListState,
     discoveryMode: HomeDiscoveryMode,
     onDiscoveryModeChange: (HomeDiscoveryMode) -> Unit,
-    playlistRowState: LazyListState,
-    genreRowState: LazyListState,
+    playlistsExpanded: Boolean,
+    genresExpanded: Boolean,
+    onPlaylistsExpandedChange: (Boolean) -> Unit,
+    onGenresExpandedChange: (Boolean) -> Unit,
     listContentPadding: PaddingValues,
     viewModel: MainPlayerViewModel,
     onOpenExternalPlaylists: () -> Unit,
@@ -207,7 +209,7 @@ fun HomeScreen(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Text(
-                                                    text = stringResource(R.string.home_featured_title),
+                                                    text = stringResource(if (featuredTracks.all { it.isLocal }) R.string.home_featured_local_title else R.string.home_featured_title),
                                                     modifier = Modifier.weight(1f),
                                                     letterSpacing = (-0.4).sp,
                                                     fontWeight = FontWeight.ExtraBold,
@@ -253,8 +255,9 @@ fun HomeScreen(
                                                         track = track,
                                                         isCurrentTrack = isCurrent,
                                                         isPlayingThisTrack = isCurrent && isPlaybackPlaying,
-                                                        cardWidth = layout.cardWidthDp.dp,
-                                                        artworkSize = layout.artworkSizeDp.dp,
+                                                        cardWidth = layout.featuredCardWidthDp.dp,
+                                                        artworkSize = layout.featuredArtworkSizeDp.dp,
+                                                        horizontal = layout.featuredHorizontal,
                                                         onPlay = {
                                                             handleTrackPlayPause(track) {
                                                                 val idx = featuredQueue.indexOfFirst { it.id == track.id }
@@ -476,8 +479,10 @@ fun HomeScreen(
                                     genres = viewModel.musicGenres,
                                     mode = discoveryMode,
                                     onModeChange = onDiscoveryModeChange,
-                                    playlistRowState = playlistRowState,
-                                    genreRowState = genreRowState,
+                                    playlistsExpanded = playlistsExpanded,
+                                    genresExpanded = genresExpanded,
+                                    onPlaylistsExpandedChange = onPlaylistsExpandedChange,
+                                    onGenresExpandedChange = onGenresExpandedChange,
                                     onOpenExternalPlaylists = onOpenExternalPlaylists,
                                     onOpenPlaylist = { curated ->
                                         viewModel.openCuratedPlaylistDetails(curated)

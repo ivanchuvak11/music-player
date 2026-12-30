@@ -244,64 +244,121 @@ fun FeaturedTrackCard(
     isCurrentTrack: Boolean = false,
     isPlayingThisTrack: Boolean = false,
     modifier: Modifier = Modifier,
-    cardWidth: Dp = 300.dp,
-    artworkSize: Dp = 64.dp
+    cardWidth: Dp = 144.dp,
+    artworkSize: Dp = 128.dp,
+    horizontal: Boolean = false
 ) {
     val shape = RoundedCornerShape(14.dp)
     val action = stringResource(if (isPlayingThisTrack) R.string.btn_pause else R.string.btn_play)
-    // The entire card is one play/pause target; the visible badge is not a duplicate action.
-    Row(
-        modifier = modifier
-            .width(cardWidth)
-            .heightIn(min = 78.dp)
-            .clip(shape)
-            .background(DarkRefTheme.SurfaceCard)
-            .border(
-                width = if (isCurrentTrack) 1.5.dp else 1.dp,
-                color = if (isCurrentTrack) DarkRefTheme.AccentAmber else DarkRefTheme.HairlineBorder,
-                shape = shape
-            )
-            .clickable(role = Role.Button, onClickLabel = action, onClick = onPlay)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        TrackArtwork(
-            artworkUrl = track.artworkUrl,
-            isLiveStream = track.isLiveStream,
-            size = artworkSize,
-            shape = RoundedCornerShape(10.dp),
-            seedHash = track.id.hashCode()
+    val cardModifier = modifier
+        .width(cardWidth)
+        .clip(shape)
+        .background(DarkRefTheme.SurfaceCard)
+        .border(
+            width = if (isCurrentTrack) 1.5.dp else 1.dp,
+            color = if (isCurrentTrack) DarkRefTheme.AccentAmber else DarkRefTheme.HairlineBorder,
+            shape = shape
         )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                text = track.title,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
-                color = if (isCurrentTrack) DarkRefTheme.AccentAmber else DarkRefTheme.TextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = track.artist,
-                fontSize = 12.sp,
-                color = DarkRefTheme.TextSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Box(
-            modifier = Modifier.size(36.dp)
-                .clip(CircleShape)
-                .background(if (isCurrentTrack) DarkRefTheme.PrimaryCtaBg else DarkRefTheme.SurfaceCardElevated),
-            contentAlignment = Alignment.Center
+        .clickable(role = Role.Button, onClickLabel = action, onClick = onPlay)
+        .padding(8.dp)
+
+    // Both variants expose a single accessible play/pause action on the entire card.
+    if (horizontal) {
+        Row(
+            modifier = cardModifier.heightIn(min = 64.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = if (isPlayingThisTrack) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = null,
-                tint = if (isCurrentTrack) DarkRefTheme.PrimaryCtaFg else DarkRefTheme.TextPrimary,
-                modifier = Modifier.size(20.dp)
+            TrackArtwork(
+                artworkUrl = track.artworkUrl,
+                isLiveStream = track.isLiveStream,
+                size = artworkSize,
+                shape = RoundedCornerShape(10.dp),
+                seedHash = track.id.hashCode()
             )
+            FeaturedMetadata(
+                track = track, isCurrentTrack = isCurrentTrack,
+                modifier = Modifier.weight(1f), horizontal = true
+            )
+            FeaturedPlayBadge(isCurrentTrack, isPlayingThisTrack)
         }
+    } else {
+        Column(modifier = cardModifier, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                TrackArtwork(
+                    artworkUrl = track.artworkUrl,
+                    isLiveStream = track.isLiveStream,
+                    size = artworkSize,
+                    shape = RoundedCornerShape(10.dp),
+                    seedHash = track.id.hashCode()
+                )
+                FeaturedPlayBadge(
+                    current = isCurrentTrack,
+                    playing = isPlayingThisTrack,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp),
+                    overArtwork = true
+                )
+            }
+            FeaturedMetadata(track, isCurrentTrack, Modifier.fillMaxWidth(), horizontal = false)
+        }
+    }
+}
+
+@Composable
+private fun FeaturedMetadata(
+    track: AudioTrack,
+    isCurrentTrack: Boolean,
+    modifier: Modifier,
+    horizontal: Boolean
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            text = track.title,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp, lineHeight = 17.sp,
+            color = if (isCurrentTrack) DarkRefTheme.AccentAmber else DarkRefTheme.TextPrimary,
+            minLines = if (horizontal) 1 else 2,
+            maxLines = if (horizontal) 3 else 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = track.artist,
+            fontSize = 12.sp, lineHeight = 15.sp,
+            color = DarkRefTheme.TextSecondary,
+            maxLines = if (horizontal) 2 else 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun FeaturedPlayBadge(
+    current: Boolean,
+    playing: Boolean,
+    modifier: Modifier = Modifier,
+    overArtwork: Boolean = false
+) {
+    Box(
+        modifier = modifier.size(36.dp)
+            .clip(CircleShape)
+            .background(
+                when {
+                    current -> DarkRefTheme.PrimaryCtaBg
+                    overArtwork -> Color(0xE6111216)
+                    else -> DarkRefTheme.SurfaceCardElevated
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            contentDescription = null,
+            tint = when {
+                current -> DarkRefTheme.PrimaryCtaFg
+                overArtwork -> Color.White
+                else -> DarkRefTheme.TextPrimary
+            },
+            modifier = Modifier.size(20.dp)
+        )
     }
 }

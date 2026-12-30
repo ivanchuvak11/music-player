@@ -225,4 +225,7 @@
     <string name="chart_find_region">Знайти країну або код</string>
     <string name="chart_no_region">Нічого не знайдено</string>
     <string name="chart_close">Закрити</string>
+    <string name="home_featured_local_title">З вашої музики</string>
+    <string name="home_discovery_show_all">Показати всі (%1$d)</string>
+    <string name="home_discovery_show_less">Згорнути</string>
 </resources>

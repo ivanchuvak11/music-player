@@ -5,9 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -21,14 +20,13 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Piano
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,7 +38,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -49,7 +46,7 @@ import com.musicplayer.android.core.online.CuratedPlaylist
 import com.musicplayer.android.core.online.MusicGenre
 import com.musicplayer.android.ui.theme.DarkRefTheme
 
-/** One discovery section: switch between actual curated playlists and genre browsing. */
+/** One discovery section: no horizontal clipping or hidden partial playlist cards. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HomeDiscoverySection(
@@ -57,8 +54,10 @@ internal fun HomeDiscoverySection(
     genres: List<MusicGenre>,
     mode: HomeDiscoveryMode,
     onModeChange: (HomeDiscoveryMode) -> Unit,
-    playlistRowState: LazyListState,
-    genreRowState: LazyListState,
+    playlistsExpanded: Boolean,
+    genresExpanded: Boolean,
+    onPlaylistsExpandedChange: (Boolean) -> Unit,
+    onGenresExpandedChange: (Boolean) -> Unit,
     onOpenExternalPlaylists: () -> Unit,
     onOpenPlaylist: (CuratedPlaylist) -> Unit,
     onPlayPlaylist: (CuratedPlaylist) -> Unit,
@@ -67,7 +66,9 @@ internal fun HomeDiscoverySection(
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val layout = homeShelfLayout(maxWidth.value, LocalDensity.current.fontScale)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val columns = layout.discoveryColumns
+        val compact = columns > 1
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 text = stringResource(R.string.home_discover_music),
                 letterSpacing = (-0.4).sp,
@@ -75,7 +76,6 @@ internal fun HomeDiscoverySection(
                 fontSize = 20.sp,
                 color = DarkRefTheme.TextPrimary
             )
-            // Wrap on narrow screens and large text; minimum 48dp tappable bounds.
             FlowRow(
                 modifier = Modifier.fillMaxWidth().selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -101,28 +101,23 @@ internal fun HomeDiscoverySection(
                         color = DarkRefTheme.TextSecondary
                     )
                     if (playlists.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.home_discovery_playlists_empty),
-                            color = DarkRefTheme.TextSecondary,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
+                        Text(stringResource(R.string.home_discovery_playlists_empty),
+                            color = DarkRefTheme.TextSecondary, fontSize = 13.sp)
                     } else {
-                        LazyRow(
-                            state = playlistRowState,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(vertical = 2.dp)
-                        ) {
-                            items(items = playlists, key = { "cur_${it.id}" }, contentType = { "playlist" }) { playlist ->
-                                HomeCuratedPlaylistCard(
-                                    playlist = playlist,
-                                    width = layout.cardWidthDp.dp,
-                                    artworkSize = layout.artworkSizeDp.dp,
-                                    onOpen = { onOpenPlaylist(playlist) },
-                                    onPlay = { onPlayPlaylist(playlist) }
-                                )
-                            }
+                        val visible = homeDiscoveryItems(playlists, columns, playlistsExpanded)
+                        HomeDiscoveryGrid(visible, columns, { it.id }) { playlist, cellModifier ->
+                            HomeCuratedPlaylistCard(
+                                playlist = playlist,
+                                compact = compact,
+                                modifier = cellModifier,
+                                onOpen = { onOpenPlaylist(playlist) },
+                                onPlay = { onPlayPlaylist(playlist) }
+                            )
                         }
+                        HomeDiscoveryExpand(
+                            count = playlists.size, columns = columns, expanded = playlistsExpanded,
+                            onToggle = { onPlaylistsExpandedChange(!playlistsExpanded) }
+                        )
                     }
                 }
                 HomeDiscoveryMode.GENRES -> {
@@ -132,30 +127,22 @@ internal fun HomeDiscoverySection(
                         fontSize = 13.sp
                     )
                     if (genres.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.home_discovery_genres_empty),
-                            color = DarkRefTheme.TextSecondary,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
+                        Text(stringResource(R.string.home_discovery_genres_empty),
+                            color = DarkRefTheme.TextSecondary, fontSize = 13.sp)
                     } else {
-                        LazyRow(
-                            state = genreRowState,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(vertical = 2.dp)
-                        ) {
-                            items(items = genres, key = { "genre_${it.id}" }, contentType = { "genre" }) { genre ->
-                                HomeGenreCard(
-                                    genre = genre,
-                                    width = layout.genreWidthDp.dp,
-                                    onOpen = { onOpenGenre(genre) }
-                                )
-                            }
+                        val visible = homeDiscoveryItems(genres, columns, genresExpanded)
+                        HomeDiscoveryGrid(visible, columns, { it.id }) { genre, cellModifier ->
+                            HomeGenreCard(genre, compact, cellModifier) { onOpenGenre(genre) }
                         }
+                        HomeDiscoveryExpand(
+                            count = genres.size, columns = columns, expanded = genresExpanded,
+                            onToggle = { onGenresExpandedChange(!genresExpanded) }
+                        )
                     }
                 }
             }
-            // The external playlist import/browser is distinct from either discovery mode.
+
+            // Distinct external import/browser action stays available in both modes.
             TextButton(
                 onClick = onOpenExternalPlaylists,
                 modifier = Modifier.align(Alignment.Start).heightIn(min = 48.dp),
@@ -171,11 +158,48 @@ internal fun HomeDiscoverySection(
     }
 }
 
+/** The host LazyColumn is the only vertical scroll container. All grid cells fit inside it. */
+@Composable
+private fun <T> HomeDiscoveryGrid(
+    entries: List<T>,
+    columns: Int,
+    keyOf: (T) -> String,
+    content: @Composable (T, Modifier) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(HOME_CARD_GAP_DP.dp)) {
+        entries.chunked(columns.coerceAtLeast(1)).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(HOME_CARD_GAP_DP.dp)) {
+                row.forEach { entry ->
+                    key(keyOf(entry)) {
+                        content(entry, Modifier.weight(1f))
+                    }
+                }
+                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeDiscoveryExpand(count: Int, columns: Int, expanded: Boolean, onToggle: () -> Unit) {
+    if (count <= columns * 2) return
+    TextButton(
+        onClick = onToggle,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+    ) {
+        Text(
+            if (expanded) stringResource(R.string.home_discovery_show_less)
+            else stringResource(R.string.home_discovery_show_all, count),
+            color = DarkRefTheme.AccentAmber,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
 @Composable
 private fun HomeDiscoveryModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
-        modifier = Modifier
-            .heightIn(min = 48.dp)
+        modifier = Modifier.heightIn(min = 48.dp)
             .clip(CircleShape)
             .background(if (selected) DarkRefTheme.PrimaryCtaBg else DarkRefTheme.SurfaceCard)
             .border(1.dp, if (selected) Color.Transparent else DarkRefTheme.HairlineBorder, CircleShape)
@@ -183,103 +207,122 @@ private fun HomeDiscoveryModeChip(label: String, selected: Boolean, onClick: () 
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = label,
-            color = if (selected) DarkRefTheme.PrimaryCtaFg else DarkRefTheme.TextPrimary,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+        Text(label, color = if (selected) DarkRefTheme.PrimaryCtaFg else DarkRefTheme.TextPrimary,
+            fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
 private fun HomeCuratedPlaylistCard(
     playlist: CuratedPlaylist,
-    width: Dp,
-    artworkSize: Dp,
+    compact: Boolean,
+    modifier: Modifier,
     onOpen: () -> Unit,
     onPlay: () -> Unit
 ) {
     val shape = RoundedCornerShape(14.dp)
-    val colors = playlist.gradientColors.map { Color(it) }
-        .ifEmpty { listOf(DarkRefTheme.SurfaceCardElevated, DarkRefTheme.SurfaceCard) }
+    val colors = safeGradient(playlist.gradientColors.map { Color(it) })
     val openLabel = stringResource(R.string.home_open_playlist, playlist.title)
     val playLabel = stringResource(R.string.home_play_playlist, playlist.title)
     Surface(
-        modifier = Modifier.width(width),
+        modifier = modifier,
         shape = shape,
         color = DarkRefTheme.SurfaceCard,
         border = BorderStroke(1.dp, DarkRefTheme.HairlineBorder)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // Two sibling actions: tapping metadata opens details; play is a separate target.
-            Row(
-                modifier = Modifier.weight(1f)
-                    .heightIn(min = 72.dp)
-                    .clickable(role = Role.Button, onClickLabel = openLabel, onClick = onOpen)
-                    .padding(start = 8.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp)
-            ) {
-                Box(
-                    modifier = Modifier.size(artworkSize).clip(RoundedCornerShape(10.dp))
-                        .background(Brush.linearGradient(colors)),
-                    contentAlignment = Alignment.Center
+        if (compact) {
+            // Separate sibling targets: the card opens details; the overlay button plays.
+            Box {
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable(role = Role.Button, onClickLabel = openLabel, onClick = onOpen)
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
+                    PlaylistArt(
+                        playlist, colors,
+                        Modifier.fillMaxWidth().height(56.dp),
+                        alignment = Alignment.CenterStart
                     )
-                    if (!playlist.coverUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = playlist.coverUrl,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
+                    PlaylistMetadata(playlist, compact = true, modifier = Modifier.fillMaxWidth())
                 }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        text = playlist.title,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        color = DarkRefTheme.TextPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (playlist.description.isNotBlank()) {
-                        Text(
-                            text = playlist.description,
-                            fontSize = 12.sp,
-                            color = DarkRefTheme.TextSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+                PlaylistPlayButton(playLabel, onPlay, Modifier.align(Alignment.TopEnd).padding(12.dp))
             }
-            IconButton(
-                onClick = onPlay,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Box(
-                    modifier = Modifier.size(32.dp).clip(CircleShape).background(DarkRefTheme.PrimaryCtaBg),
-                    contentAlignment = Alignment.Center
+        } else {
+            // One-column fallback: plenty of metadata width, 48dp play control.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.weight(1f).heightIn(min = 76.dp)
+                        .clickable(role = Role.Button, onClickLabel = openLabel, onClick = onOpen)
+                        .padding(start = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, playLabel, tint = DarkRefTheme.PrimaryCtaFg, modifier = Modifier.size(18.dp))
+                    PlaylistArt(playlist, colors, Modifier.size(52.dp))
+                    PlaylistMetadata(playlist, compact = false, modifier = Modifier.weight(1f))
                 }
+                PlaylistPlayButton(playLabel, onPlay, Modifier)
             }
         }
     }
 }
 
 @Composable
-private fun HomeGenreCard(genre: MusicGenre, width: Dp, onOpen: () -> Unit) {
-    val colors = genre.gradientColors.map { Color(it) }
-        .ifEmpty { listOf(DarkRefTheme.AccentAmber, DarkRefTheme.AccentPrimary) }
+private fun PlaylistArt(
+    playlist: CuratedPlaylist,
+    colors: List<Color>,
+    modifier: Modifier,
+    alignment: Alignment = Alignment.Center
+) {
+    Box(
+        modifier = modifier.clip(RoundedCornerShape(10.dp)).background(Brush.linearGradient(colors)),
+        contentAlignment = alignment
+    ) {
+        Icon(Icons.Rounded.MusicNote, contentDescription = null,
+            tint = Color.White, modifier = Modifier.padding(horizontal = 8.dp).size(24.dp))
+        if (!playlist.coverUrl.isNullOrBlank()) {
+            AsyncImage(playlist.coverUrl, contentDescription = null,
+                contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
+    }
+}
+
+@Composable
+private fun PlaylistMetadata(playlist: CuratedPlaylist, compact: Boolean, modifier: Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            playlist.title,
+            fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 18.sp,
+            color = DarkRefTheme.TextPrimary,
+            minLines = if (compact) 3 else 1, maxLines = 3,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (compact || playlist.description.isNotBlank()) {
+            Text(
+                playlist.description, fontSize = 12.sp, lineHeight = 15.sp,
+                color = DarkRefTheme.TextSecondary,
+                minLines = if (compact) 2 else 1, maxLines = if (compact) 2 else 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistPlayButton(label: String, onPlay: () -> Unit, modifier: Modifier) {
+    IconButton(onClick = onPlay, modifier = modifier.size(48.dp)) {
+        Box(
+            modifier = Modifier.size(34.dp).clip(CircleShape).background(DarkRefTheme.PrimaryCtaBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.PlayArrow, label, tint = DarkRefTheme.PrimaryCtaFg, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun HomeGenreCard(genre: MusicGenre, compact: Boolean, modifier: Modifier, onOpen: () -> Unit) {
+    val colors = safeGradient(genre.gradientColors.map { Color(it) })
     val icon = when (genre.id) {
         "ua_hits" -> Icons.Rounded.MusicNote
         "pop" -> Icons.Rounded.AutoAwesome
@@ -294,30 +337,32 @@ private fun HomeGenreCard(genre: MusicGenre, width: Dp, onOpen: () -> Unit) {
     }
     val shape = RoundedCornerShape(14.dp)
     Row(
-        modifier = Modifier.width(width).heightIn(min = 56.dp)
-            .clip(shape)
+        modifier = modifier.heightIn(min = 56.dp).clip(shape)
             .background(DarkRefTheme.SurfaceCard)
             .border(1.dp, DarkRefTheme.HairlineBorder, shape)
             .clickable(role = Role.Button, onClickLabel = stringResource(R.string.home_open_genre, genre.name), onClick = onOpen)
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp)
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Box(
-            modifier = Modifier.size(36.dp).clip(RoundedCornerShape(9.dp))
+            modifier = Modifier.size(if (compact) 30.dp else 36.dp).clip(RoundedCornerShape(9.dp))
                 .background(Brush.linearGradient(colors)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
         }
         Text(
-            text = genre.name,
-            modifier = Modifier.weight(1f),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = DarkRefTheme.TextPrimary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            genre.name, modifier = Modifier.weight(1f),
+            fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, color = DarkRefTheme.TextPrimary,
+            minLines = if (compact) 3 else 1, maxLines = 3, overflow = TextOverflow.Ellipsis
         )
     }
+}
+
+@Composable
+private fun safeGradient(colors: List<Color>): List<Color> = when {
+    colors.isEmpty() -> listOf(DarkRefTheme.SurfaceCardElevated, DarkRefTheme.SurfaceCard)
+    colors.size == 1 -> listOf(colors[0], colors[0])
+    else -> colors
 }
