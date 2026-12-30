@@ -1,6 +1,11 @@
-import { searchSoundCloud, searchYouTube } from '../api/musicApi';
+import { searchSoundCloud, searchYouTube } from '../api/musicApi.ts';
 import type { AppIconId } from '../components/AppIcons';
 import type { UnifiedTrack } from '../types/music';
+import {
+  buildCompositionSignature,
+  filterAutoplayTracksAgainstExisting,
+  isSameComposition,
+} from './playbackQueue.ts';
 
 export interface CuratedPlaylistDef {
   id: string;
@@ -375,6 +380,8 @@ export function buildTitleKey(title: string): string {
 }
 
 export function buildTrackSignature(artist: string, title: string): string {
+  const sig = buildCompositionSignature(artist, title);
+  if (sig) return sig;
   const cleanTitleKey = buildTitleKey(title);
   if (!cleanTitleKey) return '';
   const cleanArtistKey = (artist || '')
@@ -430,22 +437,21 @@ function deduplicateAndInterleave(
   limit: number,
   excludedUids: Set<string> = new Set(),
   excludedSignatures: Set<string> = new Set(),
-  excludedTitleKeys: Set<string> = new Set(),
+  existingTracks: UnifiedTrack[] = [],
 ): UnifiedTrack[] {
   const seenUids = new Set(excludedUids);
   const seenSigs = new Set(excludedSignatures);
-  const seenTitles = new Set(excludedTitleKeys);
+  const accepted: UnifiedTrack[] = [...existingTracks];
   const out: UnifiedTrack[] = [];
 
   const tryAdd = (track: UnifiedTrack): boolean => {
     if (seenUids.has(track.uid)) return false;
-    const titleKey = buildTitleKey(track.title);
-    if (titleKey && seenTitles.has(titleKey)) return false;
+    if (accepted.some((ex) => isSameComposition(ex, track))) return false;
     const sig = buildTrackSignature(track.artist, track.title);
     if (sig && seenSigs.has(sig)) return false;
     seenUids.add(track.uid);
     if (sig) seenSigs.add(sig);
-    if (titleKey) seenTitles.add(titleKey);
+    accepted.push(track);
     out.push(track);
     return true;
   };
@@ -558,11 +564,75 @@ function detectVibeQuery(track: UnifiedTrack, cleanArtist: string, cleanTitle: s
   return `${cleanTitle || 'popular'} music official`;
 }
 
+export function filterSimilarAndAutoplayCandidates(
+  ytCandidates: UnifiedTrack[],
+  scCandidates: UnifiedTrack[],
+  seedTrack: UnifiedTrack,
+  excludedUids: Set<string> = new Set(),
+  excludedSignatures: Set<string> = new Set(),
+  limit = 20,
+  existingTracks: UnifiedTrack[] = [],
+): UnifiedTrack[] {
+  const allExcludedUids = new Set(excludedUids);
+  allExcludedUids.add(seedTrack.uid);
+
+  const allExcludedSigs = new Set(excludedSignatures);
+  const seedSig = buildTrackSignature(seedTrack.artist, seedTrack.title);
+  if (seedSig) allExcludedSigs.add(seedSig);
+
+  const allExisting: UnifiedTrack[] = [seedTrack, ...existingTracks];
+
+  // Filter each source pool with strict composition deduplication, then interleave
+  const rawMerged = deduplicateAndInterleave(
+    ytCandidates,
+    scCandidates,
+    limit * 2,
+    allExcludedUids,
+    allExcludedSigs,
+    allExisting,
+  );
+
+  // Final safety pass ensuring no duplicates across boundary
+  const cleanMerged = filterAutoplayTracksAgainstExisting(
+    rawMerged,
+    allExisting,
+    allExcludedUids,
+    allExcludedSigs,
+  );
+
+  const { artist: cleanArtist } = extractCleanMetadata(seedTrack);
+  const seedArtistKey = cleanArtist.toLowerCase();
+  const perArtistCount = new Map<string, number>();
+  const diverse: UnifiedTrack[] = [];
+  const overflow: UnifiedTrack[] = [];
+
+  for (const t of cleanMerged) {
+    const aKey = extractCleanMetadata(t).artist.toLowerCase();
+    const count = perArtistCount.get(aKey) || 0;
+    const cap = aKey === seedArtistKey ? 2 : 3;
+    if (count < cap) {
+      perArtistCount.set(aKey, count + 1);
+      diverse.push(t);
+    } else {
+      overflow.push(t);
+    }
+    if (diverse.length >= limit) break;
+  }
+
+  for (const t of overflow) {
+    if (diverse.length >= limit) break;
+    diverse.push(t);
+  }
+
+  return diverse.slice(0, limit);
+}
+
 export async function fetchSimilarAndAutoplayTracks(
   seedTrack: UnifiedTrack,
   excludedUids: Set<string> = new Set(),
   excludedSignatures: Set<string> = new Set(),
   limit = 20,
+  existingTracks: UnifiedTrack[] = [],
 ): Promise<UnifiedTrack[]> {
   const { artist: cleanArtist, title: cleanTitle } = extractCleanMetadata(seedTrack);
   const combinedQuery = `${cleanArtist} ${cleanTitle}`.trim() || seedTrack.title || 'popular music';
@@ -592,49 +662,13 @@ export async function fetchSimilarAndAutoplayTracks(
     isQualitySong(t),
   );
 
-  const allExcludedUids = new Set(excludedUids);
-  allExcludedUids.add(seedTrack.uid);
-
-  const allExcludedSigs = new Set(excludedSignatures);
-  const seedSig = buildTrackSignature(seedTrack.artist, seedTrack.title);
-  if (seedSig) allExcludedSigs.add(seedSig);
-
-  const excludedTitles = new Set<string>();
-  const seedTitleKey = buildTitleKey(seedTrack.title);
-  if (seedTitleKey) excludedTitles.add(seedTitleKey);
-
-  // Interleave YouTube and SoundCloud while promoting variety (avoiding only 1 artist)
-  const rawMerged = deduplicateAndInterleave(
+  return filterSimilarAndAutoplayCandidates(
     ytPool,
     scPool,
-    limit * 2,
-    allExcludedUids,
-    allExcludedSigs,
-    excludedTitles,
+    seedTrack,
+    excludedUids,
+    excludedSignatures,
+    limit,
+    existingTracks,
   );
-
-  const seedArtistKey = cleanArtist.toLowerCase();
-  const perArtistCount = new Map<string, number>();
-  const diverse: UnifiedTrack[] = [];
-  const overflow: UnifiedTrack[] = [];
-
-  for (const t of rawMerged) {
-    const aKey = extractCleanMetadata(t).artist.toLowerCase();
-    const count = perArtistCount.get(aKey) || 0;
-    const cap = aKey === seedArtistKey ? 2 : 3;
-    if (count < cap) {
-      perArtistCount.set(aKey, count + 1);
-      diverse.push(t);
-    } else {
-      overflow.push(t);
-    }
-    if (diverse.length >= limit) break;
-  }
-
-  for (const t of overflow) {
-    if (diverse.length >= limit) break;
-    diverse.push(t);
-  }
-
-  return diverse.slice(0, limit);
 }

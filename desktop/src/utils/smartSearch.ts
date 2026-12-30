@@ -306,6 +306,12 @@ const EN_TO_UA_MAP: Record<string, string> = {
   Z: 'Я', X: 'Ч', C: 'С', V: 'М', B: 'И', N: 'Т', M: 'Ь', '<': 'Б', '>': 'Ю', '~': 'Ґ',
 };
 
+const UA_TO_EN_MAP = new Map(Object.entries(EN_TO_UA_MAP).map(([en, ua]) => [ua, en]));
+
+export function convertUaToEnLayout(input: string): string {
+  return Array.from(input, ch => UA_TO_EN_MAP.get(ch) ?? ch).join('');
+}
+
 export function convertEnToUaLayout(input: string): string {
   let out = '';
   for (const ch of input) {
@@ -411,75 +417,22 @@ export function buildSearchIntent(raw: string): SearchIntent {
   };
 }
 
-function normalizeDedupKey(track: UnifiedTrack): string {
-  return track.title
-    .toLowerCase()
-    .replace(/\([^)]*(official|video|audio|lyrics|mv|hd|4k|clip|live)[^)]*\)/gi, '')
-    .replace(/\[[^\]]*\]/g, '')
-    .replace(/[^a-z0-9\u0400-\u04ff\u3040-\u30ff\u4e00-\u9faf\uac00-\ud7af]/gi, '')
-    .slice(0, 36);
+export function passesSongsOnly(track: UnifiedTrack): boolean {
+  // Duration may still be pending for a local import. On YouTube, unknown length
+  // also identifies live streams, so retain its stricter duration requirement.
+  if (track.source === 'radio') return false;
+  if (track.source === 'youtube' && !(track.durationMs > 0)) return false;
+  if (track.durationMs > 15 * 60_000) return false;
+  return !(track.durationMs > 10 * 60_000 && JUNK_LONG_TITLE_RE.test(track.title));
 }
 
 export function scoreTrack(track: UnifiedTrack, intent: SearchIntent): number {
-  const hay = `${track.title} ${track.artist} ${track.genre || ''} ${track.country || ''}`.toLowerCase();
-  const titleLower = track.title.toLowerCase();
-  let score = 0;
-
-  if (intent.scriptRegex && intent.scriptRegex.test(`${track.title} ${track.artist}`)) {
-    score += 45;
-  }
-
-  if (intent.rawQuery.length >= 3 && hay.includes(intent.rawQuery.toLowerCase())) {
-    score += 48;
-  }
-
-  let hits = 0;
-  for (const tok of intent.matchTokens) {
-    if (tok.length >= 2 && hay.includes(tok)) {
-      hits++;
-      score += titleLower.includes(tok) ? 16 : 9;
-    }
-  }
-
-  // Hard-reject zero-hit junk on broad smart-intent categories, or non-Cyrillic exact searches.
-  // Never wipe out phonetic Cyrillic queries (e.g. "рамштайн" -> "Rammstein", "білі айліш" -> "Billie Eilish").
-  if (intent.label) {
-    if (intent.matchTokens.length > 0 && hits === 0 && !(intent.scriptRegex && intent.scriptRegex.test(`${track.title} ${track.artist}`))) {
-      return -100;
-    }
-  } else if (intent.matchTokens.length > 0 && hits === 0 && !CYRILLIC_RE.test(intent.rawQuery)) {
-    return -100;
-  }
-
-  if (/\b(official|mv|music video|audio|lyrics|single)\b/i.test(track.title)) {
-    score += 12;
-  }
-
-  if (track.source !== 'radio') {
-    const durMin = track.durationMs / 60000;
-    if (track.durationMs <= 0) {
-      score += intent.wantsMixOrLong ? 0 : -45;
-    } else if (durMin >= 1.5 && durMin <= 7.5) {
-      score += 18;
-    } else if (durMin > 7.5 && durMin <= 15) {
-      score += 4;
-    } else if (durMin > 15) {
-      score += intent.wantsMixOrLong ? 12 : -60;
-    } else if (durMin < 0.75) {
-      score -= 18;
-    }
-  } else {
-    if (intent.radioCountry && (track.country || '').toLowerCase().includes(intent.radioQuery.toLowerCase())) {
-      score += 20;
-    }
-    score += 10;
-  }
-
-  if (!intent.wantsMixOrLong && JUNK_LONG_TITLE_RE.test(track.title)) {
-    score -= 40;
-  }
-
-  return score;
+  const query = intent.rawQuery.normalize('NFC').toLowerCase();
+  if (!query) return 0;
+  const title = track.title.normalize('NFC').toLowerCase();
+  const artist = track.artist.normalize('NFC').toLowerCase();
+  return query === title || query === artist ||
+    query === `${artist} ${title}` || query === `${title} ${artist}` ? 1 : 0;
 }
 
 export function rankAndFilterTracks(
@@ -487,63 +440,36 @@ export function rankAndFilterTracks(
   intent: SearchIntent,
   songsOnly: boolean,
 ): Array<{ track: UnifiedTrack; score: number }> {
-  const scored: Array<{ track: UnifiedTrack; score: number }> = [];
+  // Keep each provider's order and original cards. A zero match score never
+  // sends us back through this function with the user's filter switched off.
+  const seen = new Set<string>();
+  const rows = [];
   for (const track of tracks) {
-    const score = scoreTrack(track, intent);
-    if (score <= -50) continue;
-    if (songsOnly && !intent.wantsMixOrLong && track.source !== 'radio') {
-      const durMin = track.durationMs / 60000;
-      if (track.durationMs > 15 * 60 * 1000) continue;
-      if (track.source === 'youtube' && track.durationMs <= 0) continue;
-      if (durMin > 10 && JUNK_LONG_TITLE_RE.test(track.title)) continue;
-    }
-    scored.push({ track, score });
+    if (songsOnly && !passesSongsOnly(track)) continue;
+    const key = `${track.source}:${track.uid}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push({ track, score: scoreTrack(track, intent) });
   }
-
-  // Fallback: if strict songsOnly filtered out everything, keep non-junk tracks sorted by score
-  if (scored.length === 0 && tracks.length > 0 && songsOnly) {
-    return rankAndFilterTracks(tracks, intent, false);
-  }
-
-  // Fallback for direct (non-intent) queries: never drop every upstream result returned by YT/SC
-  if (scored.length === 0 && tracks.length > 0 && !intent.label) {
-    const loose = tracks
-      .filter((t) => !(songsOnly && !intent.wantsMixOrLong && t.source !== 'radio' && t.durationMs > 15 * 60 * 1000))
-      .map((track) => ({ track, score: Math.max(-40, scoreTrack(track, intent)) }));
-    loose.sort((a, b) => b.score - a.score);
-    return loose;
-  }
-
-  scored.sort((a, b) => b.score - a.score);
-  return scored;
+  return rows;
 }
 
 export function mergeRankedGroups(
   groups: Array<Array<{ track: UnifiedTrack; score: number }>>,
   limit = 24,
 ): UnifiedTrack[] {
-  const buckets = groups.map((g) => [...g]).filter((g) => g.length > 0);
+  // Caller supplies local results first, then native source groups. Titles
+  // are not identities: covers, edits and separate recordings can share one.
   const out: UnifiedTrack[] = [];
-  const seenUid = new Set<string>();
-  const seenTitle = new Set<string>();
-
-  let round = 0;
-  while (out.length < limit && buckets.some((b) => round < b.length)) {
-    const candidates: Array<{ track: UnifiedTrack; score: number }> = [];
-    for (const b of buckets) {
-      if (round < b.length) candidates.push(b[round]);
+  const seen = new Set<string>();
+  for (const group of groups) {
+    for (const { track } of group) {
+      if (out.length >= limit) return out;
+      const key = `${track.source}:${track.uid}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(track);
     }
-    candidates.sort((a, b) => b.score - a.score);
-    for (const c of candidates) {
-      if (seenUid.has(c.track.uid)) continue;
-      const key = normalizeDedupKey(c.track);
-      if (key.length >= 6 && seenTitle.has(key)) continue;
-      seenUid.add(c.track.uid);
-      if (key.length >= 6) seenTitle.add(key);
-      out.push(c.track);
-      if (out.length >= limit) break;
-    }
-    round++;
   }
   return out;
 }

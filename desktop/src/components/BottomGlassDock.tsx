@@ -70,42 +70,49 @@ export const BottomGlassDock: React.FC = () => {
       <footer className="bottom-dock" aria-label="Плеєр">
         <div className="dock-controls">
           <button
+            type="button"
             className={`pill-icon-btn ${shuffle ? 'active' : ''}`}
             onClick={toggleShuffle}
             title="Випадковий порядок"
-            aria-label="Shuffle"
+            aria-label="Випадковий порядок"
+            aria-pressed={shuffle}
           >
             <IconShuffle size={15} />
           </button>
           <button
+            type="button"
             className="pill-icon-btn"
             onClick={prevTrack}
             title="Попередній (Alt+←)"
-            aria-label="Попередній"
+            aria-label="Попередній трек"
           >
             <IconSkipPrev size={16} />
           </button>
           <button
+            type="button"
             className="dock-play-btn"
             onClick={togglePlay}
-            title="Play / Pause (Space)"
+            title={isPlaying ? 'Пауза (Пробіл)' : 'Відтворити (Пробіл)'}
             aria-label={isPlaying ? 'Пауза' : 'Відтворити'}
           >
             {isBuffering ? <span className="spinner" /> : isPlaying ? <IconPause size={17} /> : <IconPlay size={17} />}
           </button>
           <button
+            type="button"
             className="pill-icon-btn"
             onClick={nextTrack}
             title="Наступний (Alt+→)"
-            aria-label="Наступний"
+            aria-label="Наступний трек"
           >
             <IconSkipNext size={16} />
           </button>
           <button
+            type="button"
             className={`pill-icon-btn ${repeatMode !== 'off' ? 'active' : ''}`}
             onClick={cycleRepeatMode}
             title={repeatMode === 'one' ? 'Повтор: один трек' : repeatMode === 'all' ? 'Повтор: уся черга' : 'Повтор вимкнено'}
             aria-label="Режим повтору"
+            aria-pressed={repeatMode !== 'off'}
           >
             {repeatMode === 'one' ? <IconRepeatOne size={15} /> : <IconRepeat size={15} />}
           </button>
@@ -182,10 +189,12 @@ export const BottomGlassDock: React.FC = () => {
             <IconLyrics size={15} />
           </button>
           <button
+            type="button"
             className={`pill-icon-btn ${queueOpen ? 'active' : ''}`}
             onClick={() => setQueueOpen(!queueOpen)}
             title="Черга відтворення"
-            aria-label="Черга"
+            aria-label="Черга відтворення"
+            aria-expanded={queueOpen}
           >
             <IconQueue size={16} />
           </button>
