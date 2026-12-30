@@ -267,7 +267,7 @@ data class PlaybackState(
     }
 }
 
-private val DIACRITICS_REGEX = Regex("\\p{Mn}+")
+private val LATIN_DIACRITICS_REGEX = Regex("(\\p{script=Latin})\\p{M}+")
 private val NON_LETTER_DIGIT_REGEX = Regex("[^\\p{L}\\p{N}]+")
 private val MULTI_SPACE_REGEX = Regex("\\s+")
 private val YOUTUBE_NOISE_REGEX = Regex(
@@ -498,11 +498,15 @@ private fun cleanTrackTitle(title: String): String {
     return title.replace(YOUTUBE_NOISE_REGEX, "").trim()
 }
 
+/** Only Latin letters lose accents in tolerant search. Recompose ї and й after NFD. */
+internal fun foldLatinAccents(value: String): String {
+    val decomposed = Normalizer.normalize(value, Normalizer.Form.NFD)
+    return Normalizer.normalize(decomposed.replace(LATIN_DIACRITICS_REGEX, "$1"), Normalizer.Form.NFC)
+}
+
 private fun normalizeSearchText(value: String): String {
     if (value.isEmpty()) return ""
-    val withoutDiacritics = Normalizer.normalize(value.lowercase(), Normalizer.Form.NFD)
-        .replace(DIACRITICS_REGEX, "")
-    return withoutDiacritics
+    return foldLatinAccents(value.lowercase())
         .replace(NON_LETTER_DIGIT_REGEX, " ")
         .trim()
         .replace(MULTI_SPACE_REGEX, " ")

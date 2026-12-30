@@ -147,9 +147,11 @@ fun NowPlayingSheet(
 ) {
     val configuration = LocalConfiguration.current
     val screenWidth = configuration.screenWidthDp.dp
-    // Responsive card size tuned cleanly across compact & large viewports
-    val cardSize = (screenWidth * 0.64f).coerceIn(216.dp, 268.dp)
-    val horizontalPadding = (screenWidth - cardSize) / 2
+    val screenHeight = configuration.screenHeightDp.dp
+    val maxCardByHeight = (screenHeight * if (configuration.fontScale >= 1.3f) 0.30f else 0.36f).coerceAtLeast(164.dp)
+    // Responsive card size tuned cleanly across compact & large viewports and 100%-150% font scales
+    val cardSize = minOf((screenWidth * 0.64f).coerceIn(176.dp, 268.dp), maxCardByHeight)
+    val horizontalPadding = ((screenWidth - cardSize) / 2).coerceAtLeast(16.dp)
 
     val lastSession = remember { viewModel.getLastPlayedTrack() }
     val activeTrack = playbackState.currentTrack ?: lastSession?.first ?: return
@@ -386,7 +388,7 @@ fun NowPlayingSheet(
                 // Editorial Top Bar: Collapse | Active Source Pill | Queue Index
                 val sourceLabel = when {
                     activeTrack.isLiveStream -> "ПРЯМИЙ ЕФІР"
-                    activeTrack.id.startsWith("youtube_") -> "YOUTUBE AUDIO"
+                    activeTrack.id.startsWith("youtube_") -> "YOUTUBE"
                     activeTrack.id.startsWith("soundcloud_") -> "SOUNDCLOUD"
                     activeTrack.isLocal -> "ЛОКАЛЬНЕ АУДІО"
                     else -> "ОФЛАЙН"
@@ -666,13 +668,13 @@ fun NowPlayingSheet(
                 IconButton(
                     onClick = { viewModel.toggleLocalFavorite(activeTrack) },
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .background(DarkRefTheme.SurfaceCard)
                 ) {
                     Icon(
                         imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = "Favorite",
+                        contentDescription = if (isFav) "Прибрати з улюблених" else "Додати в улюблені",
                         tint = if (isFav) DarkRefTheme.AccentPink else DarkRefTheme.TextSecondary,
                         modifier = Modifier.size(22.dp)
                     )
@@ -744,7 +746,7 @@ fun NowPlayingSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipPrevious,
-                        contentDescription = "Previous",
+                        contentDescription = "Попередній трек",
                         tint = DarkRefTheme.TextPrimary,
                         modifier = Modifier.size(34.dp)
                     )
@@ -766,7 +768,7 @@ fun NowPlayingSheet(
                 ) {
                     Icon(
                         imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                        contentDescription = if (playbackState.isPlaying) "Пауза" else "Відтворити",
                         tint = DarkRefTheme.PrimaryCtaFg,
                         modifier = Modifier.size(36.dp)
                     )
@@ -778,7 +780,7 @@ fun NowPlayingSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = "Next",
+                        contentDescription = "Наступний трек",
                         tint = DarkRefTheme.TextPrimary,
                         modifier = Modifier.size(34.dp)
                     )
@@ -814,13 +816,13 @@ fun NowPlayingSheet(
                 IconButton(
                     onClick = { viewModel.toggleShuffle() },
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(44.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (isShuffle) DarkRefTheme.AccentAmber.copy(alpha = 0.16f) else Color.Transparent)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Shuffle,
-                        contentDescription = "Shuffle",
+                        contentDescription = if (isShuffle) "Випадковий порядок увімкнено" else "Випадковий порядок",
                         tint = if (isShuffle) DarkRefTheme.AccentAmber else DarkRefTheme.TextSecondary,
                         modifier = Modifier.size(22.dp)
                     )
@@ -829,13 +831,17 @@ fun NowPlayingSheet(
                 IconButton(
                     onClick = { viewModel.cycleRepeatMode() },
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(44.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (isRepeat) DarkRefTheme.AccentAmber.copy(alpha = 0.16f) else Color.Transparent)
                 ) {
                     Icon(
                         imageVector = repeatIcon,
-                        contentDescription = "Repeat",
+                        contentDescription = when (playbackState.repeatMode) {
+                            PlaybackState.REPEAT_MODE_ONE -> "Повтор одного треку"
+                            PlaybackState.REPEAT_MODE_ALL -> "Повтор усієї черги"
+                            else -> "Режим повтору"
+                        },
                         tint = if (isRepeat) DarkRefTheme.AccentAmber else DarkRefTheme.TextSecondary,
                         modifier = Modifier.size(22.dp)
                     )
@@ -844,13 +850,13 @@ fun NowPlayingSheet(
                 IconButton(
                     onClick = { showEqualizerDialog = true },
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(44.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (audioEffectsState.isEnabled) DarkRefTheme.AccentAmber.copy(alpha = 0.16f) else Color.Transparent)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Tune,
-                        contentDescription = "Equalizer",
+                        contentDescription = "Еквалайзер",
                         tint = if (audioEffectsState.isEnabled) DarkRefTheme.AccentAmber else DarkRefTheme.TextSecondary,
                         modifier = Modifier.size(22.dp)
                     )
@@ -858,11 +864,11 @@ fun NowPlayingSheet(
 
                 IconButton(
                     onClick = { onAddToPlaylist(activeTrack) },
-                    modifier = Modifier.size(42.dp)
+                    modifier = Modifier.size(44.dp)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                        contentDescription = stringResource(R.string.btn_add_to_playlist),
+                        contentDescription = "Додати до плейліста",
                         tint = DarkRefTheme.TextSecondary,
                         modifier = Modifier.size(23.dp)
                     )

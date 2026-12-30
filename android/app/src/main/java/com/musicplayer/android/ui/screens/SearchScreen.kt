@@ -135,6 +135,8 @@ import com.musicplayer.android.ui.components.*
 import com.musicplayer.android.ui.screens.*
 import com.musicplayer.android.ui.theme.*
 import com.musicplayer.android.core.viewmodel.SearchUiResults
+import com.musicplayer.android.core.viewmodel.SearchSection
+import com.musicplayer.android.core.viewmodel.SearchStatus
 import com.musicplayer.android.core.database.PlayHistoryEntity
 import com.musicplayer.android.core.online.CuratedPlaylist
 import com.musicplayer.android.core.online.ExternalPlaylistSource
@@ -142,16 +144,19 @@ import com.musicplayer.android.core.audio.AudioEffectsState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.vector.ImageVector
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     unifiedSearchQuery: String,
     searchUiResults: SearchUiResults,
-    searchSuggestions: List<String>,
     searchSourceFilter: SearchSourceFilter,
-    onlineSearchError: String?,
     currentOrRememberedTrack: AudioTrack?,
     isPlaybackPlaying: Boolean,
     favoriteTrackIds: Set<String>,
@@ -160,6 +165,8 @@ fun SearchScreen(
     keyboardController: SoftwareKeyboardController?,
     focusManager: FocusManager,
     viewModel: MainPlayerViewModel,
+    hasAudioPermission: Boolean = true,
+    onRequestAudioPermission: (() -> Unit)? = null,
     onSearchSourceFilterChange: (SearchSourceFilter) -> Unit,
     onQueryChange: (String) -> Unit,
     onOpenExternalPlaylists: () -> Unit,
@@ -169,25 +176,33 @@ fun SearchScreen(
     handleTrackPlayPause: (AudioTrack, () -> Unit) -> Unit,
     playOnlineSafely: (() -> Unit) -> Unit
 ) {
-                val filteredLocal = searchUiResults.localTracks
-                val filteredCached = searchUiResults.cachedTracks
-                val onlineResults = searchUiResults.onlineResults
-
-                val allLocalResults = remember(filteredLocal, filteredCached) {
-                    (filteredLocal + filteredCached).distinctBy { it.id }
-                }
-                val youtubeResults = remember(onlineResults) {
-                    onlineResults.filter { it.id.startsWith("youtube_") }
-                }
-                val soundCloudResults = remember(onlineResults) {
-                    onlineResults.filter { it.id.startsWith("soundcloud_") }
-                }
-
+                val context = LocalContext.current
+                val current = searchUiResults.takeIf {
+                    it.query == unifiedSearchQuery.trim() && it.filter == searchSourceFilter
+                } ?: SearchUiResults()
+                val filteredLocal = current.localTracks
+                val filteredCached = current.cachedTracks
+                val onlineResults = current.onlineResults
+                val youtubeResults = current.pages[SearchSection.YOUTUBE]?.tracks.orEmpty()
+                val soundCloudResults = current.pages[SearchSection.SOUNDCLOUD]?.tracks.orEmpty()
+                val searchSuggestions = current.suggestions
+                val allLocalResults = current.localResults
                 val currentDisplayCount = when (searchSourceFilter) {
-                    SearchSourceFilter.ALL -> allLocalResults.size + onlineResults.size
+                    SearchSourceFilter.ALL -> filteredLocal.size + filteredCached.size + onlineResults.size
                     SearchSourceFilter.LOCAL -> allLocalResults.size
                     SearchSourceFilter.YOUTUBE -> youtubeResults.size
                     SearchSourceFilter.SOUNDCLOUD -> soundCloudResults.size
+                }
+                fun isCurrentSession() = current.epoch == viewModel.searchUiResults.value.epoch
+                fun canSelect(track: AudioTrack) = viewModel.searchUiResults.value.canSelect(current.epoch, track)
+                fun playSearchSelection(sourceList: List<AudioTrack>, selectedTrack: AudioTrack) {
+                    val searchQueue = com.musicplayer.android.core.audio.PlaybackQueueDeduplicator
+                        .buildSearchPlaybackQueue(sourceList, selectedTrack)
+                    viewModel.playQueue(searchQueue.tracks, searchQueue.startIndex)
+                }
+                fun enqueueTrackManually(track: AudioTrack) {
+                    viewModel.addToQueue(track)
+                    Toast.makeText(context, "Додано в чергу", Toast.LENGTH_SHORT).show()
                 }
 
                 LazyColumn(
@@ -212,9 +227,9 @@ fun SearchScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clickable {
+                                                    if (!isCurrentSession()) return@clickable
                                                     onQueryChange(suggestion)
                                                     viewModel.saveSearchToHistory(suggestion)
-                                                    viewModel.updateSearchQuery(suggestion)
                                                     keyboardController?.hide()
                                                     focusManager.clearFocus()
                                                 }
@@ -239,14 +254,13 @@ fun SearchScreen(
                                             )
                                             IconButton(
                                                 onClick = {
-                                                    onQueryChange(suggestion)
-                                                    viewModel.updateSearchQuery(suggestion)
+                                                    if (isCurrentSession()) onQueryChange(suggestion)
                                                 },
-                                                modifier = Modifier.size(28.dp)
+                                                modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.NorthWest,
-                                                    contentDescription = "Apply suggestion",
+                                                    contentDescription = "Підставити запит",
                                                     tint = DarkRefTheme.TextSecondary.copy(alpha = 0.7f),
                                                     modifier = Modifier.size(15.dp)
                                                 )
@@ -259,29 +273,31 @@ fun SearchScreen(
                     }
 
                     item(key = "search_summary_and_filters") {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "Знайдено: $currentDisplayCount",
+                                text = when {
+                                    current.query.isBlank() -> "Джерела пошуку"
+                                    current.loading && currentDisplayCount == 0 -> "Пошук…"
+                                    !current.empty && currentDisplayCount == 0 -> "Результати"
+                                    else -> "Знайдено: $currentDisplayCount"
+                                },
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp,
                                 color = DarkRefTheme.TextPrimary
                             )
 
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .horizontalScroll(rememberScrollState()),
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 SearchFilterChip(
-                                    label = "Загально",
+                                    label = stringResource(R.string.tab_all),
                                     isSelected = searchSourceFilter == SearchSourceFilter.ALL,
                                     selectedBgColor = DarkRefTheme.PrimaryCtaBg,
                                     selectedTextColor = DarkRefTheme.PrimaryCtaFg,
@@ -301,7 +317,7 @@ fun SearchScreen(
                                 )
 
                                 SearchFilterChip(
-                                    label = "YouTube Music",
+                                    label = "YouTube",
                                     isSelected = searchSourceFilter == SearchSourceFilter.YOUTUBE,
                                     selectedBgColor = Color(0xFFC94A4A),
                                     selectedTextColor = Color(0xFFFAF7F2),
@@ -323,7 +339,97 @@ fun SearchScreen(
                         }
                     }
 
-                    val detectedPlaylistRef = com.musicplayer.android.core.online.ExternalPlaylistService.parsePlaylistUrlOrId(unifiedSearchQuery)
+                    if (searchSourceFilter == SearchSourceFilter.LOCAL && !hasAudioPermission && onRequestAudioPermission != null) {
+                        item(key = "search_local_permission_prompt") {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = DarkRefTheme.SurfaceCard,
+                                border = BorderStroke(1.dp, DarkRefTheme.AccentAmber.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.permission_audio_title),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = DarkRefTheme.TextPrimary
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.permission_audio_desc),
+                                        fontSize = 12.5.sp,
+                                        color = DarkRefTheme.TextSecondary
+                                    )
+                                    Button(
+                                        onClick = onRequestAudioPermission,
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = DarkRefTheme.PrimaryCtaBg,
+                                            contentColor = DarkRefTheme.PrimaryCtaFg
+                                        )
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.permission_grant),
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val pending = current.pages.filterValues { it.status == SearchStatus.LOADING }
+                    if (pending.isNotEmpty()) {
+                        item(key = "search_progress") {
+                            Text(
+                                text = "Пошук у джерелах · " + pending.keys.joinToString { it.displayName() },
+                                color = DarkRefTheme.TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    val problems = current.pages.filterValues { it.status.failed }
+                    if (problems.isNotEmpty()) {
+                        item(key = "search_source_status") {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = DarkRefTheme.SurfaceCard,
+                                border = BorderStroke(1.dp, DarkRefTheme.AccentPink.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    problems.forEach { (source, page) ->
+                                        val message = when (page.status) {
+                                            SearchStatus.OFFLINE -> "немає інтернету"
+                                            SearchStatus.AUTH_REQUIRED -> "джерело вимагає авторизації"
+                                            SearchStatus.TIMEOUT -> "час очікування вичерпано"
+                                            SearchStatus.RATE_LIMITED -> "забагато запитів, спробуйте пізніше"
+                                            else -> "не вдалося отримати результати"
+                                        }
+                                        Text("${source.displayName()} · $message", color = DarkRefTheme.TextSecondary, fontSize = 12.sp)
+                                    }
+                                    if (problems.values.any { it.status.retryable }) {
+                                        TextButton(onClick = { viewModel.retrySearch(current.epoch) }) {
+                                            Text("Спробувати ще раз", color = DarkRefTheme.AccentAmber, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val detectedPlaylistRef = com.musicplayer.android.core.online.ExternalPlaylistService
+                        .parsePlaylistUrlOrId(unifiedSearchQuery)?.takeIf { ref ->
+                            when (searchSourceFilter) {
+                                SearchSourceFilter.ALL -> true
+                                SearchSourceFilter.LOCAL -> false
+                                SearchSourceFilter.YOUTUBE -> ref.source == "youtube"
+                                SearchSourceFilter.SOUNDCLOUD -> ref.source == "soundcloud"
+                            }
+                        }
                     if (detectedPlaylistRef != null) {
                         item(key = "search_detected_playlist_banner") {
                             val srcLabel = if (detectedPlaylistRef.source == "soundcloud") "SoundCloud" else "YouTube"
@@ -334,6 +440,7 @@ fun SearchScreen(
                                     .background(DarkRefTheme.SurfaceCard)
                                     .border(1.dp, DarkRefTheme.AccentAmber.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
                                     .clickable {
+                                        if (!isCurrentSession()) return@clickable
                                         viewModel.openExternalPlaylist(
                                             urlOrId = detectedPlaylistRef.canonicalUrl,
                                             sourceHint = detectedPlaylistRef.source
@@ -393,24 +500,34 @@ fun SearchScreen(
                                     TrackItemRow(
                                         track = track,
                                         onPlay = {
+                                            if (!canSelect(track)) return@TrackItemRow
                                             handleTrackPlayPause(track) {
-                                                viewModel.playLocalTrack(track)
+                                                playSearchSelection(filteredLocal, track)
                                             }
                                         },
                                         isFavorite = track.id in favoriteTrackIds,
                                         isCurrentTrack = isCurrent,
                                         isPlayingThisTrack = isPlaying,
                                         onToggleFavorite = { viewModel.toggleLocalFavorite(track) },
+                                        onAddToQueue = { enqueueTrackManually(track) },
                                         onAddToPlaylist = { onAddTrackToPlaylist(track) },
                                         onPlaySimilar = {
+                                            if (!canSelect(track)) return@TrackItemRow
                                             onPlaySimilar(track)
                                             viewModel.loadSimilarTracks(track)
                                         },
-                                        onTrackCardClick = {
-                                            handleTrackPlayPause(track) {
-                                                viewModel.playLocalTrack(track)
+                                        onOpenPlayer = {
+                                            if (!canSelect(track)) return@TrackItemRow
+                                            if (!isCurrent) {
+                                                playSearchSelection(filteredLocal, track)
                                             }
                                             onOpenNowPlaying()
+                                        },
+                                        onTrackCardClick = {
+                                            if (!canSelect(track)) return@TrackItemRow
+                                            handleTrackPlayPause(track) {
+                                                playSearchSelection(filteredLocal, track)
+                                            }
                                         }
                                     )
                                 }
@@ -419,7 +536,7 @@ fun SearchScreen(
                             if (filteredCached.isNotEmpty()) {
                                 item(key = "search_header_cached") {
                                     Text(
-                                        text = "💾 Кешовані треки (${filteredCached.size}):",
+                                        text = "Завантажені офлайн (${filteredCached.size}):",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = DarkRefTheme.TextSecondary
@@ -435,22 +552,29 @@ fun SearchScreen(
                                     TrackItemRow(
                                         track = track,
                                         onPlay = {
+                                            if (!canSelect(track)) return@TrackItemRow
                                             handleTrackPlayPause(track) {
-                                                val idx = filteredCached.indexOfFirst { areTrackIdsEqual(it.id, track.id) }.coerceAtLeast(0)
-                                                viewModel.playQueue(filteredCached, idx)
+                                                playSearchSelection(filteredCached, track)
                                             }
                                         },
                                         isFavorite = track.id in favoriteTrackIds,
                                         isCurrentTrack = isCurrent,
                                         isPlayingThisTrack = isPlaying,
                                         onToggleFavorite = { viewModel.toggleLocalFavorite(track) },
+                                        onAddToQueue = { enqueueTrackManually(track) },
                                         onAddToPlaylist = { onAddTrackToPlaylist(track) },
-                                        onTrackCardClick = {
-                                            handleTrackPlayPause(track) {
-                                                val idx = filteredCached.indexOfFirst { areTrackIdsEqual(it.id, track.id) }.coerceAtLeast(0)
-                                                viewModel.playQueue(filteredCached, idx)
+                                        onOpenPlayer = {
+                                            if (!canSelect(track)) return@TrackItemRow
+                                            if (!isCurrent) {
+                                                playSearchSelection(filteredCached, track)
                                             }
                                             onOpenNowPlaying()
+                                        },
+                                        onTrackCardClick = {
+                                            if (!canSelect(track)) return@TrackItemRow
+                                            handleTrackPlayPause(track) {
+                                                playSearchSelection(filteredCached, track)
+                                            }
                                         }
                                     )
                                 }
@@ -459,7 +583,7 @@ fun SearchScreen(
                             if (onlineResults.isNotEmpty()) {
                                 item(key = "search_header_online") {
                                     Text(
-                                        text = "🌐 ${stringResource(R.string.tab_online)} (${onlineResults.size}):",
+                                        text = "${stringResource(R.string.tab_online)} (${onlineResults.size}):",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = DarkRefTheme.TextSecondary
@@ -475,10 +599,10 @@ fun SearchScreen(
                                     TrackItemRow(
                                         track = track,
                                         onPlay = {
+                                            if (!canSelect(track)) return@TrackItemRow
                                             handleTrackPlayPause(track) {
                                                 playOnlineSafely {
-                                                    val idx = onlineResults.indexOf(track).coerceAtLeast(0)
-                                                    viewModel.playQueue(onlineResults, idx)
+                                                    playSearchSelection(onlineResults, track)
                                                 }
                                             }
                                         },
@@ -486,18 +610,28 @@ fun SearchScreen(
                                         isCurrentTrack = isCurrent,
                                         isPlayingThisTrack = isPlaying,
                                         onToggleFavorite = { viewModel.toggleLocalFavorite(track) },
+                                        onAddToQueue = { enqueueTrackManually(track) },
                                         onAddToPlaylist = { onAddTrackToPlaylist(track) },
-                                        onTrackCardClick = {
+                                        onOpenPlayer = {
+                                            if (!canSelect(track)) return@TrackItemRow
                                             if (isCurrent) {
-                                                handleTrackPlayPause(track) {}
                                                 onOpenNowPlaying()
                                             } else {
                                                 playOnlineSafely {
-                                                    handleTrackPlayPause(track) {
-                                                        val idx = onlineResults.indexOf(track).coerceAtLeast(0)
-                                                        viewModel.playQueue(onlineResults, idx)
-                                                    }
+                                                    playSearchSelection(onlineResults, track)
                                                     onOpenNowPlaying()
+                                                }
+                                            }
+                                        },
+                                        onTrackCardClick = {
+                                            if (!canSelect(track)) return@TrackItemRow
+                                            if (isCurrent) {
+                                                handleTrackPlayPause(track) {}
+                                            } else {
+                                                playOnlineSafely {
+                                                    handleTrackPlayPause(track) {
+                                                        playSearchSelection(onlineResults, track)
+                                                    }
                                                 }
                                             }
                                         }
@@ -526,24 +660,33 @@ fun SearchScreen(
                                     TrackItemRow(
                                         track = track,
                                         onPlay = {
+                                            if (!canSelect(track)) return@TrackItemRow
                                             handleTrackPlayPause(track) {
-                                                viewModel.playQueue(allLocalResults, allLocalResults.indexOf(track).coerceAtLeast(0))
+                                                playSearchSelection(allLocalResults, track)
                                             }
                                         },
                                         isFavorite = track.id in favoriteTrackIds,
                                         isCurrentTrack = isCurrent,
                                         isPlayingThisTrack = isPlaying,
                                         onToggleFavorite = { viewModel.toggleLocalFavorite(track) },
+                                        onAddToQueue = { enqueueTrackManually(track) },
                                         onAddToPlaylist = { onAddTrackToPlaylist(track) },
-                                        onTrackCardClick = {
-                                            handleTrackPlayPause(track) {
-                                                viewModel.playQueue(allLocalResults, allLocalResults.indexOf(track).coerceAtLeast(0))
+                                        onOpenPlayer = {
+                                            if (!canSelect(track)) return@TrackItemRow
+                                            if (!isCurrent) {
+                                                playSearchSelection(allLocalResults, track)
                                             }
                                             onOpenNowPlaying()
+                                        },
+                                        onTrackCardClick = {
+                                            if (!canSelect(track)) return@TrackItemRow
+                                            handleTrackPlayPause(track) {
+                                                playSearchSelection(allLocalResults, track)
+                                            }
                                         }
                                     )
                                 }
-                            } else {
+                            } else if (current.empty) {
                                 item(key = "search_empty_local") {
                                     Box(
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
@@ -564,7 +707,7 @@ fun SearchScreen(
                             if (youtubeResults.isNotEmpty()) {
                                 item(key = "search_header_yt_filtered") {
                                     Text(
-                                        text = "YouTube Music (${youtubeResults.size}):",
+                                        text = "YouTube (${youtubeResults.size}):",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (DarkRefTheme.isLightMode) Color(0xFFB33232) else Color(0xFFFF6B6B)
@@ -580,10 +723,10 @@ fun SearchScreen(
                                     TrackItemRow(
                                         track = track,
                                         onPlay = {
+                                            if (!canSelect(track)) return@TrackItemRow
                                             handleTrackPlayPause(track) {
                                                 playOnlineSafely {
-                                                    val idx = youtubeResults.indexOf(track).coerceAtLeast(0)
-                                                    viewModel.playQueue(youtubeResults, idx)
+                                                    playSearchSelection(youtubeResults, track)
                                                 }
                                             }
                                         },
@@ -591,31 +734,41 @@ fun SearchScreen(
                                         isCurrentTrack = isCurrent,
                                         isPlayingThisTrack = isPlaying,
                                         onToggleFavorite = { viewModel.toggleLocalFavorite(track) },
+                                        onAddToQueue = { enqueueTrackManually(track) },
                                         onAddToPlaylist = { onAddTrackToPlaylist(track) },
-                                        onTrackCardClick = {
+                                        onOpenPlayer = {
+                                            if (!canSelect(track)) return@TrackItemRow
                                             if (isCurrent) {
-                                                handleTrackPlayPause(track) {}
                                                 onOpenNowPlaying()
                                             } else {
                                                 playOnlineSafely {
-                                                    handleTrackPlayPause(track) {
-                                                        val idx = youtubeResults.indexOf(track).coerceAtLeast(0)
-                                                        viewModel.playQueue(youtubeResults, idx)
-                                                    }
+                                                    playSearchSelection(youtubeResults, track)
                                                     onOpenNowPlaying()
+                                                }
+                                            }
+                                        },
+                                        onTrackCardClick = {
+                                            if (!canSelect(track)) return@TrackItemRow
+                                            if (isCurrent) {
+                                                handleTrackPlayPause(track) {}
+                                            } else {
+                                                playOnlineSafely {
+                                                    handleTrackPlayPause(track) {
+                                                        playSearchSelection(youtubeResults, track)
+                                                    }
                                                 }
                                             }
                                         }
                                     )
                                 }
-                            } else {
+                            } else if (current.empty) {
                                 item(key = "search_empty_yt") {
                                     Box(
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = "В YouTube Music не знайдено треків за запитом «$unifiedSearchQuery»",
+                                            text = "В YouTube не знайдено треків за запитом «$unifiedSearchQuery»",
                                             color = DarkRefTheme.TextSecondary,
                                             fontSize = 13.sp,
                                             textAlign = TextAlign.Center
@@ -645,10 +798,10 @@ fun SearchScreen(
                                     TrackItemRow(
                                         track = track,
                                         onPlay = {
+                                            if (!canSelect(track)) return@TrackItemRow
                                             handleTrackPlayPause(track) {
                                                 playOnlineSafely {
-                                                    val idx = soundCloudResults.indexOf(track).coerceAtLeast(0)
-                                                    viewModel.playQueue(soundCloudResults, idx)
+                                                    playSearchSelection(soundCloudResults, track)
                                                 }
                                             }
                                         },
@@ -656,24 +809,34 @@ fun SearchScreen(
                                         isCurrentTrack = isCurrent,
                                         isPlayingThisTrack = isPlaying,
                                         onToggleFavorite = { viewModel.toggleLocalFavorite(track) },
+                                        onAddToQueue = { enqueueTrackManually(track) },
                                         onAddToPlaylist = { onAddTrackToPlaylist(track) },
-                                        onTrackCardClick = {
+                                        onOpenPlayer = {
+                                            if (!canSelect(track)) return@TrackItemRow
                                             if (isCurrent) {
-                                                handleTrackPlayPause(track) {}
                                                 onOpenNowPlaying()
                                             } else {
                                                 playOnlineSafely {
-                                                    handleTrackPlayPause(track) {
-                                                        val idx = soundCloudResults.indexOf(track).coerceAtLeast(0)
-                                                        viewModel.playQueue(soundCloudResults, idx)
-                                                    }
+                                                    playSearchSelection(soundCloudResults, track)
                                                     onOpenNowPlaying()
+                                                }
+                                            }
+                                        },
+                                        onTrackCardClick = {
+                                            if (!canSelect(track)) return@TrackItemRow
+                                            if (isCurrent) {
+                                                handleTrackPlayPause(track) {}
+                                            } else {
+                                                playOnlineSafely {
+                                                    handleTrackPlayPause(track) {
+                                                        playSearchSelection(soundCloudResults, track)
+                                                    }
                                                 }
                                             }
                                         }
                                     )
                                 }
-                            } else {
+                            } else if (current.empty) {
                                 item(key = "search_empty_sc") {
                                     Box(
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
@@ -691,51 +854,29 @@ fun SearchScreen(
                         }
                     }
 
-                    if (onlineSearchError != null && onlineResults.isEmpty()) {
-                        item(key = "search_online_error_banner") {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = DarkRefTheme.SurfaceCard,
-                                border = BorderStroke(1.dp, DarkRefTheme.AccentPink.copy(alpha = 0.45f)),
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = null,
-                                            tint = DarkRefTheme.AccentPink,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "Онлайн-пошук недоступний",
-                                            fontWeight = FontWeight.Bold,
-                                            color = DarkRefTheme.AccentPink,
-                                            fontSize = 13.sp
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = onlineSearchError,
-                                        color = DarkRefTheme.TextSecondary,
-                                        fontSize = 12.sp,
-                                        lineHeight = 16.sp
-                                    )
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Button(
-                                        onClick = { viewModel.updateSearchQuery(unifiedSearchQuery) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = DarkRefTheme.SurfaceCardElevated),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(32.dp)
-                                    ) {
-                                        Text("Спробувати ще раз", color = DarkRefTheme.AccentAmber, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
+                    if (searchSourceFilter == SearchSourceFilter.ALL && current.empty) {
+                        item(key = "search_empty_all") {
+                            Text(
+                                text = "За запитом «$unifiedSearchQuery» треків не знайдено",
+                                color = DarkRefTheme.TextSecondary,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp)
+                            )
+                        }
+                    } else if (current.pages.isEmpty() && current.query.isNotBlank()) {
+                        item(key = "search_invalid_query") {
+                            Text("Введіть назву треку або виконавця", color = DarkRefTheme.TextSecondary, fontSize = 13.sp)
                         }
                     }
                 }
+}
+
+private fun SearchSection.displayName() = when (this) {
+    SearchSection.DEVICE -> "На пристрої"
+    SearchSection.DOWNLOADS -> "Завантаження"
+    SearchSection.YOUTUBE -> "YouTube"
+    SearchSection.SOUNDCLOUD -> "SoundCloud"
 }
 
 @Composable
@@ -754,10 +895,15 @@ private fun SearchFilterChip(
         shape = RoundedCornerShape(10.dp),
         color = if (isSelected) selectedBgColor else DarkRefTheme.SurfaceCard,
         border = BorderStroke(1.dp, if (isSelected) selectedBgColor else unselectedBorderColor),
-        modifier = Modifier.height(30.dp)
+        modifier = Modifier
+            .heightIn(min = 36.dp)
+            .semantics {
+                role = Role.Tab
+                selected = isSelected
+            }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -765,7 +911,8 @@ private fun SearchFilterChip(
             Text(
                 text = text,
                 color = if (isSelected) selectedTextColor else unselectedTextColor,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
             )
         }

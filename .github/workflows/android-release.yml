@@ -2,6 +2,8 @@ name: Android Release
 
 on:
   push:
+    branches:
+      - 'release/android-*'
     tags:
       - 'v*'
       - '!pc-v*'
@@ -57,27 +59,55 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: ./android/gradlew -p android assembleRelease --console=plain
 
+      - name: Verify APK version and upgrade signing certificate
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG_NAME="${GITHUB_REF_NAME#release/android-}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG_NAME="$DISPATCH_TAG"
+          fi
+          [[ "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          BUILDTOOLS="$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$BUILDTOOLS"
+          AAPT="$(dirname "$BUILDTOOLS")/aapt"
+          test -x "$AAPT"
+          "$BUILDTOOLS" verify --print-certs "$APK" | tee /tmp/android-certificate.txt
+          grep -Fqx "Signer #1 certificate SHA-256 digest: 76990db292608970806ed824ec149492a6d4213cc372df540fa084cd4cc6b19c" /tmp/android-certificate.txt
+          "$AAPT" dump badging "$APK" > /tmp/android-badging.txt
+          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)[[:space:]]*$/\1/p' android/app/build.gradle.kts)"
+          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
+          grep -F "package: name='com.musicplayer.android' versionCode='$VERSION_CODE' versionName='${TAG_NAME#v}'" /tmp/android-badging.txt
+          echo "RELEASE_TAG=$TAG_NAME" >> "$GITHUB_ENV"
+
       - name: Prepare release artifacts & SHA-256 checksum
         run: |
-          TAG_NAME="${GITHUB_REF_NAME}"
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            TAG_NAME="${{ inputs.tag }}"
-          fi
           mkdir -p release-assets
-          APK_NAME="music-player-${TAG_NAME}.apk"
-          cp android/app/build/outputs/apk/release/app-release.apk "release-assets/${APK_NAME}"
-          (cd release-assets && sha256sum "${APK_NAME}" > SHA256SUMS.txt)
-          echo "RELEASE_TAG=${TAG_NAME}" >> "$GITHUB_ENV"
+          APK_NAME="music-player-${RELEASE_TAG}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "release-assets/$APK_NAME"
+          (cd release-assets && sha256sum "$APK_NAME" > SHA256SUMS.txt)
 
       - name: Cleanup temporary keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/music-player-release.jks"
 
+      - name: Archive verified preflight APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-verified-apk
+          path: release-assets/*
+          if-no-files-found: error
+
       - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           generate_release_notes: true
+          make_latest: true
           files: |
             release-assets/*.apk
             release-assets/SHA256SUMS.txt

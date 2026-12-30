@@ -1,193 +1,193 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Music Player Personal</string>
-    <string name="app_subtitle">Full audio dashboard: player, auth, radio, Room database</string>
-    <string name="status_online">🟢 Online</string>
-    <string name="status_offline">🔴 Offline</string>
-    <string name="offline_banner_text">You are offline. On-device local music and downloaded tracks are available to play!</string>
-    <string name="offline_error_toast">📡 No internet connection. You can listen to on-device music offline!</string>
+    <string name="app_name">Music Player</string>
+    <string name="app_subtitle">Повна функціональна панель: плеєр, авторизація, радіо, база Room</string>
+    <string name="status_online">🟢 Онлайн</string>
+    <string name="status_offline">🔴 Офлайн</string>
+    <string name="offline_banner_text">Ви зараз офлайн. Треки з пам\'яті телефону та завантажена музика доступні для прослуховування!</string>
+    <string name="offline_error_toast">📡 Немає зв\'язку з інтернетом. Ви можете слухати музику з пам\'яті телефону офлайн!</string>
     
     <!-- Player Controls -->
-    <string name="btn_play">Play</string>
-    <string name="btn_pause">Pause</string>
-    <string name="btn_next">Next</string>
-    <string name="btn_previous">Previous</string>
-    <string name="btn_clear_cache">Clear Cache</string>
-    <string name="btn_play_all">▶ Play All</string>
-    <string name="btn_add_to_playlist">Add</string>
-    <string name="btn_favorite">Favorite</string>
-    <string name="now_playing_title">Now Playing</string>
-    <string name="track_paused_title">Paused</string>
-    <string name="last_played_title">Last Track</string>
-    <string name="no_track_selected">No track selected</string>
-    <string name="press_play_prompt">Tap «▶ Play» to begin</string>
+    <string name="btn_play">Відтворити</string>
+    <string name="btn_pause">Пауза</string>
+    <string name="btn_next">Вперед</string>
+    <string name="btn_previous">Назад</string>
+    <string name="btn_clear_cache">Очистити кеш</string>
+    <string name="btn_play_all">▶ Грати всі</string>
+    <string name="btn_add_to_playlist">Додати</string>
+    <string name="btn_favorite">Улюблене</string>
+    <string name="now_playing_title">Зараз грає</string>
+    <string name="track_paused_title">На паузі</string>
+    <string name="last_played_title">Остання пісня</string>
+    <string name="no_track_selected">Трек не вибрано</string>
+    <string name="press_play_prompt">Натисніть «▶ Грати» щоб почати</string>
     
     <!-- Status -->
-    <string name="status_buffering">⏳ Buffering…</string>
-    <string name="status_playing">▶ Playing</string>
-    <string name="status_paused">⏸ Paused</string>
-    <string name="status_ready">⏸ Ready to play</string>
-    <string name="status_stopped">⏹ Stopped</string>
-    <string name="status_network_error">⚠️ Network error</string>
+    <string name="status_buffering">⏳ Буферизація…</string>
+    <string name="status_playing">▶ Відтворення</string>
+    <string name="status_paused">⏸ На паузі</string>
+    <string name="status_ready">⏸ Готово до відтворення</string>
+    <string name="status_stopped">⏹ Зупинено</string>
+    <string name="status_network_error">⚠️ Збій мережі</string>
 
     <!-- Navigation -->
-    <string name="nav_tracks">Tracks</string>
-    <string name="nav_playlists">Playlists</string>
-    <string name="nav_radio">Radio</string>
-    <string name="nav_favorites">Favorites</string>
-    <string name="nav_search">Search</string>
-    <string name="nav_settings">Settings</string>
-    <string name="search_placeholder">Search songs, artists or radio…</string>
+    <string name="nav_tracks">Треки</string>
+    <string name="nav_playlists">Плейлисти</string>
+    <string name="nav_radio">Радіо</string>
+    <string name="nav_favorites">Улюблені</string>
+    <string name="nav_search">Пошук</string>
+    <string name="nav_settings">Налаштування</string>
+    <string name="search_placeholder">Пошук пісень, авторів чи радіо…</string>
     
     <!-- Tabs & Categories -->
-    <string name="tab_all">All</string>
-    <string name="tab_local">Local</string>
-    <string name="tab_online">Online</string>
-    <string name="tab_downloaded">Downloaded</string>
-    <string name="header_on_device">On-device Music</string>
-    <string name="header_favorites">Favorite Tracks</string>
-    <string name="header_history">Recently Played</string>
-    <string name="header_playlists">My Playlists</string>
-    <string name="header_audius_trending">Audius Trending</string>
-    <string name="header_cached_tracks">Saved Tracks</string>
-    <string name="empty_favorites_desc">Songs you mark with ❤️ will be saved here</string>
-    <string name="empty_playlists_desc">Create playlists and add your favorite tracks</string>
+    <string name="tab_all">Усі</string>
+    <string name="tab_local">Локальні</string>
+    <string name="tab_online">Онлайн</string>
+    <string name="tab_downloaded">Завантажені</string>
+    <string name="header_on_device">Музика на пристрої</string>
+    <string name="header_favorites">Улюблені треки</string>
+    <string name="header_history">Нещодавно прослухані</string>
+    <string name="header_playlists">Мої плейлісти</string>
+    <string name="header_audius_trending">Тренди Audius</string>
+    <string name="header_cached_tracks">Збережені треки</string>
+    <string name="empty_favorites_desc">Пісні, які ви відзначите ❤️, зберігатимуться тут</string>
+    <string name="empty_playlists_desc">Створюйте власні добірки та додавайте треки</string>
     
     <!-- Account & Auth -->
-    <string name="account_title">Account &amp; Security</string>
-    <string name="account_guest">Guest (Sign in)</string>
-    <string name="account_logged_in_as">Signed in as:</string>
-    <string name="account_email_hint">Email or Username</string>
-    <string name="account_password_hint">Password</string>
-    <string name="account_login_btn">🔑 Sign In</string>
-    <string name="account_register_btn">📝 Register</string>
-    <string name="account_logout_btn">🚪 Sign Out</string>
-    <string name="account_demo_btn">⚡ Demo credentials (ivan@example.com)</string>
-    <string name="account_credentials_empty">Enter email and password</string>
+    <string name="account_title">Профіль та безпека</string>
+    <string name="account_guest">Гість (Увійти)</string>
+    <string name="account_logged_in_as">Ви увійшли як:</string>
+    <string name="account_email_hint">Email або ім\'я користувача</string>
+    <string name="account_password_hint">Пароль</string>
+    <string name="account_login_btn">Увійти</string>
+    <string name="account_register_btn">Реєстрація</string>
+    <string name="account_logout_btn">Вийти з акаунта</string>
+    <string name="account_demo_btn">Демо-акаунт (ivan@example.com)</string>
+    <string name="account_credentials_empty">Введіть email та пароль</string>
 
     <!-- Radio -->
-    <string name="radio_title">Online Radio</string>
+    <string name="radio_title">Онлайн-радіо</string>
     <string name="radio_live_badge">LIVE</string>
-    <string name="radio_all_genres">All</string>
-    <string name="radio_all_stations">Broadcast Stations</string>
+    <string name="radio_all_genres">Усі</string>
+    <string name="radio_all_stations">Станції ефіру</string>
 
     <!-- EQ Presets & Effects -->
-    <string name="equalizer_title">Equalizer</string>
-    <string name="headphones_connected">Headphones / Bluetooth</string>
-    <string name="headphones_required">Device Speaker</string>
-    <string name="headphones_warning">Works without headphones too. Keep bass moderate at max speaker volume.</string>
-    <string name="equalizer_enable">Switch on the equalizer above to pick a preset or tune bands.</string>
-    <string name="equalizer_reset">Reset 0 dB</string>
-    <string name="equalizer_presets_title">Sound Presets</string>
-    <string name="equalizer_bass_boost">Bass Boost</string>
-    <string name="equalizer_bands_title">Frequency Bands (5-band EQ)</string>
-    <string name="preset_flat">Flat</string>
-    <string name="preset_bass">Bass Boost</string>
-    <string name="preset_rock">Rock</string>
-    <string name="preset_pop">Pop</string>
-    <string name="preset_jazz">Jazz</string>
-    <string name="preset_classical">Classical</string>
-    <string name="preset_custom">Custom</string>
-    <string name="equalizer_headphones_toast">Equalizer works on speaker too</string>
-    <string name="equalizer_enabled_toast">Equalizer enabled</string>
-    <string name="equalizer_disabled_toast">Equalizer disabled (pure sound)</string>
+    <string name="equalizer_title">Еквалайзер</string>
+    <string name="headphones_connected">Навушники / Bluetooth</string>
+    <string name="headphones_required">Динамік пристрою</string>
+    <string name="headphones_warning">Працює і без навушників. На максимумі гучності не перекручуйте бас.</string>
+    <string name="equalizer_enable">Увімкніть перемикач угорі, щоб обрати пресет або налаштувати частоти.</string>
+    <string name="equalizer_reset">Скинути 0 dB</string>
+    <string name="equalizer_presets_title">Пресети звучання</string>
+    <string name="equalizer_bass_boost">Підсилення басу</string>
+    <string name="equalizer_bands_title">Смуги частот (5-смуговий EQ)</string>
+    <string name="preset_flat">Звичайний</string>
+    <string name="preset_bass">Підсилений бас</string>
+    <string name="preset_rock">Рок</string>
+    <string name="preset_pop">Поп</string>
+    <string name="preset_jazz">Джаз</string>
+    <string name="preset_classical">Класика</string>
+    <string name="preset_custom">Власний</string>
+    <string name="equalizer_headphones_toast">Еквалайзер працює і без навушників</string>
+    <string name="equalizer_enabled_toast">Еквалайзер увімкнено</string>
+    <string name="equalizer_disabled_toast">Еквалайзер вимкнено (чистий звук)</string>
 
     <!-- Sleep Timer -->
-    <string name="sleep_timer_title">Sleep Timer</string>
-    <string name="sleep_timer_btn">Sleep</string>
-    <string name="sleep_timer_active">Timer active</string>
-    <string name="sleep_timer_cancel">❌ Cancel Timer</string>
-    <string name="sleep_timer_choose">Choose duration before music stops:</string>
+    <string name="sleep_timer_title">Таймер сну</string>
+    <string name="sleep_timer_btn">Сон</string>
+    <string name="sleep_timer_active">Таймер активний</string>
+    <string name="sleep_timer_cancel">Вимкнути таймер</string>
+    <string name="sleep_timer_choose">Оберіть час, через який музика автоматично зупиниться:</string>
 
     <!-- Settings & Cache -->
-    <string name="settings_title">Sleep Timer &amp; Cache</string>
-    <string name="settings_cache_label">Audio cache size:</string>
-    <string name="settings_cache_desc">ExoPlayer track auto-caching</string>
-    <string name="settings_clean_btn">Clear</string>
-    <string name="settings_server_label">Backend API URL:</string>
-    <string name="settings_server_btn">OK</string>
+    <string name="settings_title">Таймер сну і Кеш</string>
+    <string name="settings_cache_label">Тимчасовий кеш аудіо:</string>
+    <string name="settings_cache_desc">ExoPlayer авто-кешування треків</string>
+    <string name="settings_clean_btn">Очистити</string>
+    <string name="settings_server_label">Адреса бекенд-сервера (API):</string>
+    <string name="settings_server_btn">ОК</string>
 
     <!-- Selection & Playlist Actions -->
-    <string name="btn_select_multiple">Select Multiple</string>
-    <string name="btn_close_selection">Close</string>
-    <string name="btn_select_all">Select All</string>
-    <string name="btn_deselect_all">Deselect All</string>
-    <string name="btn_clear_history">Clear</string>
-    <string name="btn_delete">Delete</string>
-    <string name="btn_cancel">Cancel</string>
-    <string name="btn_shuffle">Shuffle</string>
-    <string name="lib_filter_all">All</string>
-    <string name="lib_filter_downloaded">Downloaded</string>
-    <string name="lib_search_hint">Filter by title or artist…</string>
-    <string name="delete_track_title">Delete from device?</string>
-    <string name="delete_track_confirm_single">\"%1$s\" will be permanently removed from device storage.</string>
-    <string name="delete_track_confirm_multi">The selected %1$d audio files will be permanently removed from device storage.</string>
-    <string name="delete_playlist_title">Delete playlist?</string>
-    <string name="delete_playlist_confirm">Playlist \"%1$s\" will be removed from your library.</string>
-    <string name="create_new_playlist">Create new playlist</string>
-    <string name="new_playlist_hint">New playlist name…</string>
-    <string name="btn_create">Create</string>
-    <string name="empty_playlist_message">Playlist is empty. Add songs here.</string>
-    <string name="btn_close">Close</string>
+    <string name="btn_select_multiple">Вибрати кілька</string>
+    <string name="btn_close_selection">Закрити</string>
+    <string name="btn_select_all">Обрати всі</string>
+    <string name="btn_deselect_all">Зняти всі</string>
+    <string name="btn_clear_history">Очистити</string>
+    <string name="btn_delete">Видалити</string>
+    <string name="btn_cancel">Скасувати</string>
+    <string name="btn_shuffle">Перемішати</string>
+    <string name="lib_filter_all">Усі</string>
+    <string name="lib_filter_downloaded">Завантажені</string>
+    <string name="lib_search_hint">Фільтр за назвою або виконавцем…</string>
+    <string name="delete_track_title">Видалити з пристрою?</string>
+    <string name="delete_track_confirm_single">Файл «%1$s» буде назавжди видалено з пам\'яті пристрою.</string>
+    <string name="delete_track_confirm_multi">Обрані файли (%1$d шт.) будуть назавжди видалені з пам\'яті пристрою.</string>
+    <string name="delete_playlist_title">Видалити плейліст?</string>
+    <string name="delete_playlist_confirm">Плейліст «%1$s» буде видалено з вашої бібліотеки.</string>
+    <string name="create_new_playlist">Створити новий плейліст</string>
+    <string name="new_playlist_hint">Назва нового плейліста…</string>
+    <string name="btn_create">Створити</string>
+    <string name="empty_playlist_message">Плейліст порожній. Додавайте сюди пісні.</string>
+    <string name="btn_close">Закрити</string>
 
     <!-- Errors -->
-    <string name="error_network_generic">No network connection</string>
-    <string name="error_jamendo_unavailable">Jamendo service temporarily unavailable</string>
+    <string name="error_network_generic">Немає з\'єднання з мережею</string>
+    <string name="error_jamendo_unavailable">Jamendo сервіс тимчасово недоступний</string>
 
     <!-- Permissions -->
-    <string name="permission_audio_title">Audio files access needed</string>
-    <string name="permission_audio_desc">Audio permission is required to scan and play music from your device.</string>
-    <string name="permission_notification_title">Playback Notifications</string>
-    <string name="permission_notification_desc">Notification permission allows controlling playback from notification bar and lock screen.</string>
-    <string name="permission_bluetooth_title">Bluetooth Connection</string>
-    <string name="permission_bluetooth_desc">Bluetooth permission allows headphones and car controls to interact with the player.</string>
-    <string name="permission_grant">Grant Permission</string>
-    <string name="permission_settings">Open Settings</string>
+    <string name="permission_audio_title">Потрібен доступ до аудіофайлів</string>
+    <string name="permission_audio_desc">Дозвіл на читання музики необхідний для сканування та відтворення треків з вашого пристрою.</string>
+    <string name="permission_notification_title">Сповіщення плеєра</string>
+    <string name="permission_notification_desc">Дозвіл на сповіщення дозволяє керувати музикою з панелі сповіщень та заблокованого екрана.</string>
+    <string name="permission_bluetooth_title">Підключення Bluetooth</string>
+    <string name="permission_bluetooth_desc">Дозвіл Bluetooth дозволяє кнопкам на навушниках та в авто керувати плеєром.</string>
+    <string name="permission_grant">Надати дозвіл</string>
+    <string name="permission_settings">Відкрити налаштування</string>
 
     <!-- Sorting -->
-    <string name="sort_button">Sort</string>
-    <string name="sort_default">Default</string>
-    <string name="sort_title_asc">Title (A — Z)</string>
-    <string name="sort_title_desc">Title (Z — A)</string>
-    <string name="sort_artist_asc">Artist</string>
-    <string name="sort_duration_desc">Longest</string>
-    <string name="sort_duration_asc">Shortest</string>
+    <string name="sort_button">Сортування</string>
+    <string name="sort_default">За замовчуванням</string>
+    <string name="sort_title_asc">Назва (А — Я)</string>
+    <string name="sort_title_desc">Назва (Я — А)</string>
+    <string name="sort_artist_asc">За виконавцем</string>
+    <string name="sort_duration_desc">Найдовші</string>
+    <string name="sort_duration_asc">Найкоротші</string>
 
     <!-- Stats & Analytics (Lab 5) -->
-    <string name="stats_title">Analytics &amp; Stats</string>
-    <string name="stats_subtitle">Activity &amp; platform report</string>
-    <string name="stats_open_btn">Activity Statistics</string>
-    <string name="stats_refresh">Refresh</string>
-    <string name="stats_period_day">Day</string>
-    <string name="stats_period_week">Week</string>
-    <string name="stats_period_month">Month</string>
-    <string name="stats_period_all">All time</string>
-    <string name="stats_user_section">Personal Summary</string>
-    <string name="stats_system_section">System Platform Report</string>
-    <string name="stats_overview_section">Server Overview</string>
-    <string name="stats_top_artists">Your Top Artists</string>
-    <string name="stats_sources">Source Breakdown</string>
-    <string name="stats_recent_activity">Recent Activity</string>
-    <string name="stats_login_prompt">Sign in to view your personal cloud statistics.</string>
+    <string name="stats_title">Аналітика та Статистика</string>
+    <string name="stats_subtitle">Звіт активності та платформи</string>
+    <string name="stats_open_btn">Статистика активності</string>
+    <string name="stats_refresh">Оновити</string>
+    <string name="stats_period_day">День</string>
+    <string name="stats_period_week">Тиждень</string>
+    <string name="stats_period_month">Місяць</string>
+    <string name="stats_period_all">Весь час</string>
+    <string name="stats_user_section">Персональна статистика</string>
+    <string name="stats_system_section">Системний звіт платформи</string>
+    <string name="stats_overview_section">Огляд сервера</string>
+    <string name="stats_top_artists">Ваші топ виконавці</string>
+    <string name="stats_sources">Розподіл за джерелами</string>
+    <string name="stats_recent_activity">Остання активність</string>
+    <string name="stats_login_prompt">Увійдіть в акаунт, щоб переглядати особисту хмарну статистику.</string>
 
     <!-- External & Curated Playlists -->
-    <string name="header_curated_playlists">Curated Playlists</string>
-    <string name="header_genres">Genres &amp; Moods</string>
-    <string name="playlist_import_btn">YouTube playlists</string>
-    <string name="playlist_import_title">YouTube Playlists</string>
-    <string name="playlist_search_hint">Search playlists or YouTube URL (list=…)</string>
-    <string name="playlist_open_url_btn">Open</string>
-    <string name="playlist_save_to_library">Save to library</string>
-    <string name="playlist_saved_toast">Playlist \"%1$s\" saved</string>
-    <string name="playlist_loading_tracks">Loading playlist tracks…</string>
-    <string name="playlist_empty_results">Search playlists by topic or paste a YouTube link.</string>
-    <string name="playlist_detected_banner">Playlist detected (%1$s) — open tracks</string>
-    <string name="playlist_source_all">All</string>
+    <string name="header_curated_playlists">Добірки та плейлисти</string>
+    <string name="header_genres">Жанри та настрої</string>
+    <string name="playlist_import_btn">YouTube плейлісти</string>
+    <string name="playlist_import_title">YouTube плейлисти</string>
+    <string name="playlist_search_hint">Пошук плейлистів або посилання YouTube (list=…)</string>
+    <string name="playlist_open_url_btn">Відкрити</string>
+    <string name="playlist_save_to_library">Зберегти до моїх</string>
+    <string name="playlist_saved_toast">Плейлист «%1$s» збережено</string>
+    <string name="playlist_loading_tracks">Завантаження треків плейлиста…</string>
+    <string name="playlist_empty_results">Шукайте за назвою, обирайте тему або вставте посилання YouTube.</string>
+    <string name="playlist_detected_banner">Знайдено плейлист (%1$s) — відкрити треки</string>
+    <string name="playlist_source_all">Усі</string>
     <string name="playlist_source_youtube">YouTube</string>
     <string name="playlist_source_soundcloud">SoundCloud</string>
 
     <!-- Smart Search History -->
-    <string name="search_history_title">Recent searches</string>
-    <string name="search_history_clear">Clear</string>
-    <string name="search_history_remove">Remove</string>
+    <string name="search_history_title">Історія пошуку</string>
+    <string name="search_history_clear">Очистити</string>
+    <string name="search_history_remove">Видалити</string>
 </resources>

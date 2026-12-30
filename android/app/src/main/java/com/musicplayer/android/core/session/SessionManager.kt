@@ -23,6 +23,14 @@ data class SavedPlaybackSession(
  */
 class SessionManager(context: Context) {
 
+    enum class PermissionPromptDecision {
+        ALREADY_GRANTED,
+        SHOW_CONTEXTUAL_RATIONALE,
+        REQUEST_SYSTEM_PROMPT,
+        OPEN_APP_SETTINGS,
+        SUPPRESSED_AFTER_DENIAL
+    }
+
     private val appContext: Context = context.applicationContext
     private val isEncrypted: Boolean
     private val prefs: SharedPreferences
@@ -173,6 +181,32 @@ class SessionManager(context: Context) {
         // Lightweight recent search queries (no Room schema migration)
         private const val KEY_SEARCH_HISTORY = "key_search_history"
         private const val MAX_SEARCH_HISTORY = 12
+
+        // Contextual runtime permission tracking (prevents repetitive startup prompts after denial)
+        private const val KEY_PERM_PROMPTED_PREFIX = "key_perm_prompted_"
+        private const val KEY_PERM_DISMISSED_PREFIX = "key_perm_dismissed_"
+
+        internal fun decidePermissionAction(
+            isGranted: Boolean,
+            wasPromptedBefore: Boolean,
+            shouldShowRationale: Boolean,
+            isRationaleDismissed: Boolean,
+            explicitUserAction: Boolean
+        ): PermissionPromptDecision {
+            if (isGranted) return PermissionPromptDecision.ALREADY_GRANTED
+            if (!explicitUserAction) {
+                return if (wasPromptedBefore || isRationaleDismissed) {
+                    PermissionPromptDecision.SUPPRESSED_AFTER_DENIAL
+                } else {
+                    PermissionPromptDecision.SHOW_CONTEXTUAL_RATIONALE
+                }
+            }
+            return if (wasPromptedBefore && !shouldShowRationale) {
+                PermissionPromptDecision.OPEN_APP_SETTINGS
+            } else {
+                PermissionPromptDecision.REQUEST_SYSTEM_PROMPT
+            }
+        }
 
         // Account isolation & cloud playlist linkage persistence
         private const val KEY_LAST_ACCOUNT_USER_ID = "key_last_account_user_id"
@@ -721,6 +755,22 @@ class SessionManager(context: Context) {
 
     fun clearSearchHistory() {
         appPrefs.edit().remove(KEY_SEARCH_HISTORY).apply()
+    }
+
+    fun wasPermissionPrompted(permission: String): Boolean {
+        return appPrefs.getBoolean("$KEY_PERM_PROMPTED_PREFIX$permission", false)
+    }
+
+    fun markPermissionPrompted(permission: String) {
+        appPrefs.edit().putBoolean("$KEY_PERM_PROMPTED_PREFIX$permission", true).apply()
+    }
+
+    fun isPermissionRationaleDismissed(key: String): Boolean {
+        return appPrefs.getBoolean("$KEY_PERM_DISMISSED_PREFIX$key", false)
+    }
+
+    fun setPermissionRationaleDismissed(key: String, dismissed: Boolean = true) {
+        appPrefs.edit().putBoolean("$KEY_PERM_DISMISSED_PREFIX$key", dismissed).apply()
     }
 
     private fun saveSearchHistoryList(list: List<String>) {

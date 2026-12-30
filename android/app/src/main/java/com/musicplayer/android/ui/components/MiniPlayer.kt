@@ -26,10 +26,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +56,8 @@ fun MiniPlayer(
 ) {
     if (currentOrRememberedTrack == null) return
 
+    val configuration = LocalConfiguration.current
+    val showPrevButton = configuration.screenWidthDp >= 350 && configuration.fontScale < 1.4f
     val totalDuration = if (playbackState.durationMs > 0L) playbackState.durationMs else currentOrRememberedTrack.durationMs
     val currentPos = if (playbackState.currentTrack != null) playbackState.currentPositionMs else rememberedPosition
     val progressFraction = if (totalDuration > 0L) (currentPos.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f) else 0f
@@ -73,6 +76,7 @@ fun MiniPlayer(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 60.dp)
             .clip(dockShape)
             .background(dockGradient)
             .border(
@@ -97,16 +101,18 @@ fun MiniPlayer(
                     }
                 )
             }
-            .clickable { onExpandNowPlaying() }
+            .clickable(
+                onClickLabel = "Відкрити плеєр",
+                role = Role.Button
+            ) { onExpandNowPlaying() }
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Crisp Album art
                 TrackArtwork(
                     artworkUrl = currentOrRememberedTrack.artworkUrl,
                     isLiveStream = currentOrRememberedTrack.isLiveStream,
@@ -118,13 +124,13 @@ fun MiniPlayer(
 
                 Spacer(modifier = Modifier.width(10.dp))
 
-                // Track Title & Artist (swipe-for-prev/next ergonomics preserved)
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = currentOrRememberedTrack.title,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp,
+                            lineHeight = 18.sp,
                             letterSpacing = (-0.2).sp,
                             color = DarkRefTheme.TextPrimary,
                             maxLines = 1,
@@ -133,9 +139,9 @@ fun MiniPlayer(
                         )
                         if (isSleepTimerActive && sleepTimerRemainingSeconds > 0L) {
                             val timerLabel = if (sleepTimerRemainingSeconds < 60L) {
-                                "< 1m"
+                                "< 1 хв"
                             } else {
-                                "${(sleepTimerRemainingSeconds + 59L) / 60L}m"
+                                "${(sleepTimerRemainingSeconds + 59L) / 60L} хв"
                             }
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
@@ -163,6 +169,7 @@ fun MiniPlayer(
                         Text(
                             text = currentOrRememberedTrack.artist,
                             fontSize = 12.sp,
+                            lineHeight = 15.sp,
                             color = DarkRefTheme.TextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -170,87 +177,87 @@ fun MiniPlayer(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(2.dp))
 
-                // Compact Favorite button (34dp)
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .sizeIn(minWidth = 40.dp, minHeight = 44.dp)
                         .clip(CircleShape)
-                        .clickable { onToggleFavorite() },
+                        .clickable(role = Role.Button) { onToggleFavorite() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = "Favorite",
+                        contentDescription = if (isFavorite) "Прибрати з улюблених" else "Додати в улюблені",
                         tint = if (isFavorite) DarkRefTheme.AccentPink else DarkRefTheme.TextMuted,
                         modifier = Modifier.size(19.dp)
                     )
                 }
 
-                // Explicit Previous button (34dp)
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .clickable { onPrevious() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipPrevious,
-                        contentDescription = "Previous",
-                        tint = DarkRefTheme.TextSecondary,
-                        modifier = Modifier.size(21.dp)
-                    )
+                if (showPrevButton) {
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = 38.dp, minHeight = 44.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { onPrevious() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Попередній трек",
+                            tint = DarkRefTheme.TextSecondary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.width(2.dp))
-
-                // Single Primary CTA: Alabaster Play / Pause Circle with tactile spring press (38dp)
                 val (miniPlayInteraction, miniPlayScale) = rememberTactilePressScale()
                 Box(
                     modifier = Modifier
-                        .graphicsLayer {
-                            scaleX = miniPlayScale
-                            scaleY = miniPlayScale
-                        }
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(DarkRefTheme.PrimaryCtaBg)
+                        .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
                         .clickable(
                             interactionSource = miniPlayInteraction,
-                            indication = LocalIndication.current
+                            indication = null,
+                            role = Role.Button
                         ) { onTogglePlayPause() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
-                        tint = DarkRefTheme.PrimaryCtaFg,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .graphicsLayer {
+                                scaleX = miniPlayScale
+                                scaleY = miniPlayScale
+                            }
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(DarkRefTheme.PrimaryCtaBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playbackState.isPlaying) "Пауза" else "Відтворити",
+                            tint = DarkRefTheme.PrimaryCtaFg,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.width(2.dp))
-
-                // Compact Next button (34dp)
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .sizeIn(minWidth = 40.dp, minHeight = 44.dp)
                         .clip(CircleShape)
-                        .clickable { onNext() },
+                        .clickable(role = Role.Button) { onNext() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = "Next",
+                        contentDescription = "Наступний трек",
                         tint = DarkRefTheme.TextSecondary,
                         modifier = Modifier.size(21.dp)
                     )
                 }
             }
 
-            // Clean inset progress hairline along the bottom edge
             if (totalDuration > 0L) {
                 LinearProgressIndicator(
                     progress = { progressFraction },

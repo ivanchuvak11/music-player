@@ -21,8 +21,10 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,12 +53,16 @@ fun TrackItemRow(
     isPlayingThisTrack: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onToggleSelect: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onPlaySimilar: (() -> Unit)? = null,
+    onOpenPlayer: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onTrackCardClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val configuration = LocalConfiguration.current
+    val maxTitleLines = if (configuration.fontScale >= 1.3f) 2 else 1
     val isRowActive = isSelected || isCurrentTrack || isPlayingThisTrack
     val rowShape = RoundedCornerShape(14.dp)
     var showActionMenu by remember { mutableStateOf(false) }
@@ -172,8 +180,9 @@ fun TrackItemRow(
                     text = track.title,
                     fontWeight = if (isRowActive) FontWeight.SemiBold else FontWeight.Medium,
                     fontSize = 14.5.sp,
+                    lineHeight = 19.sp,
                     color = titleColor,
-                    maxLines = 1,
+                    maxLines = maxTitleLines,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(2.dp))
@@ -251,14 +260,14 @@ fun TrackItemRow(
                     )
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .sizeIn(minWidth = 42.dp, minHeight = 44.dp)
                             .clip(CircleShape)
-                            .clickable { onToggleFavorite() },
+                            .clickable(role = Role.Button) { onToggleFavorite() },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = "Favorite",
+                            contentDescription = if (isFavorite) "Прибрати з улюблених" else "Додати в улюблені",
                             tint = heartTint,
                             modifier = Modifier
                                 .size(20.dp)
@@ -270,19 +279,20 @@ fun TrackItemRow(
                     }
                 }
 
-                val hasExtraActions = onPlaySimilar != null || onAddToPlaylist != null || onDelete != null
+                val hasExtraActions = onAddToQueue != null || onPlaySimilar != null ||
+                    onAddToPlaylist != null || onOpenPlayer != null || onDelete != null
                 if (hasExtraActions) {
                     Box {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
+                                .sizeIn(minWidth = 42.dp, minHeight = 44.dp)
                                 .clip(CircleShape)
-                                .clickable { showActionMenu = true },
+                                .clickable(role = Role.Button) { showActionMenu = true },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "Дії",
+                                contentDescription = "Дії з треком",
                                 tint = DarkRefTheme.TextMuted,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -315,6 +325,23 @@ fun TrackItemRow(
                                         onPlay()
                                     }
                                 )
+                                if (onAddToQueue != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Додати в чергу", color = DarkRefTheme.TextPrimary, fontSize = 13.sp) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.QueueMusic,
+                                                contentDescription = null,
+                                                tint = DarkRefTheme.AccentAmber,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            showActionMenu = false
+                                            onAddToQueue()
+                                        }
+                                    )
+                                }
                                 if (onPlaySimilar != null) {
                                     DropdownMenuItem(
                                         text = { Text("Схожі пісні", color = DarkRefTheme.TextPrimary, fontSize = 13.sp) },
@@ -349,6 +376,23 @@ fun TrackItemRow(
                                         }
                                     )
                                 }
+                                if (onOpenPlayer != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Відкрити плеєр", color = DarkRefTheme.TextPrimary, fontSize = 13.sp) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.OpenInFull,
+                                                contentDescription = null,
+                                                tint = DarkRefTheme.TextSecondary,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            showActionMenu = false
+                                            onOpenPlayer()
+                                        }
+                                    )
+                                }
                                 if (onDelete != null) {
                                     HorizontalDivider(color = DarkRefTheme.DividerSubtle)
                                     DropdownMenuItem(
@@ -373,18 +417,24 @@ fun TrackItemRow(
                 } else if (isCurrentTrack) {
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(DarkRefTheme.PrimaryCtaBg)
-                            .clickable { onPlay() },
+                            .sizeIn(minWidth = 38.dp, minHeight = 44.dp)
+                            .clickable(role = Role.Button) { onPlay() },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = if (isPlayingThisTrack) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlayingThisTrack) "Pause" else "Play",
-                            tint = DarkRefTheme.PrimaryCtaFg,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(DarkRefTheme.PrimaryCtaBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isPlayingThisTrack) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlayingThisTrack) "Пауза" else "Відтворити",
+                                tint = DarkRefTheme.PrimaryCtaFg,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }

@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.musicplayer.android.R
 import com.musicplayer.android.core.audio.AudioEffectsState
 import com.musicplayer.android.core.audio.PlaybackSettingsStore
 import com.musicplayer.android.core.viewmodel.MainPlayerViewModel
@@ -42,6 +44,9 @@ import com.musicplayer.android.ui.theme.DarkRefTheme
 fun EqualizerDialog(
     viewModel: MainPlayerViewModel,
     audioEffectsState: AudioEffectsState,
+    showBluetoothHint: Boolean = false,
+    onRequestBluetoothPermission: (() -> Unit)? = null,
+    onDismissBluetoothHint: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -152,6 +157,64 @@ fun EqualizerDialog(
 
             Spacer(modifier = Modifier.height(12.dp))
 
+            if (showBluetoothHint && onRequestBluetoothPermission != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = DarkRefTheme.SurfaceCardElevated,
+                    border = BorderStroke(1.dp, DarkRefTheme.AccentAmber.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Headphones,
+                            contentDescription = null,
+                            tint = DarkRefTheme.AccentAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.permission_bluetooth_desc),
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            color = DarkRefTheme.TextSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onRequestBluetoothPermission,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 36.dp)
+                        ) {
+                            Text(
+                                text = "Дозволити",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DarkRefTheme.AccentAmber
+                            )
+                        }
+                        if (onDismissBluetoothHint != null) {
+                            IconButton(
+                                onClick = onDismissBluetoothHint,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Сховати підказку Bluetooth",
+                                    tint = DarkRefTheme.TextMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (audioEffectsState.isEnabled) {
                 Column(
                     modifier = Modifier
@@ -189,8 +252,8 @@ fun EqualizerDialog(
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = DarkRefTheme.SurfaceCardElevated
                             ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(30.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 34.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.RestartAlt,
@@ -240,7 +303,8 @@ fun EqualizerDialog(
                                 onClick = { viewModel.setEqualizerPreset(preset) },
                                 shape = RoundedCornerShape(12.dp),
                                 color = chipBg,
-                                border = BorderStroke(1.dp, chipBorder)
+                                border = BorderStroke(1.dp, chipBorder),
+                                modifier = Modifier.heightIn(min = 34.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -267,7 +331,7 @@ fun EqualizerDialog(
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                         color = if (isSelected) DarkRefTheme.AccentAmber else DarkRefTheme.TextPrimary,
                                         maxLines = 1,
-                                        softWrap = false
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -370,7 +434,7 @@ fun EqualizerDialog(
                                 )
                             ) {
                                 Text(
-                                    text = if (isAutoNorm) "Авто ON" else "Авто",
+                                    text = if (isAutoNorm) "Авто: увімк." else "Авто",
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isAutoNorm) DarkRefTheme.AccentAmber else DarkRefTheme.TextSecondary,

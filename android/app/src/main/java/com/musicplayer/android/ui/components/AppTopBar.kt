@@ -24,6 +24,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,6 +45,7 @@ fun AppTopBar(
     subtitle: String? = null,
     showSubtitle: Boolean = true,
     isSearchExpanded: Boolean = false,
+    hasActiveSearchSession: Boolean = false,
     onSearchToggleClick: (() -> Unit)? = null,
     onEqualizerClick: (() -> Unit)? = null,
     onSettingsClick: (() -> Unit)? = null,
@@ -129,10 +134,24 @@ fun AppTopBar(
         ) {
             if (onSearchToggleClick != null) {
                 val searchBg by animateColorAsState(
-                    targetValue = if (isSearchExpanded) DarkRefTheme.PrimaryCtaBg else DarkRefTheme.SurfaceCardElevated,
+                    targetValue = when {
+                        isSearchExpanded -> DarkRefTheme.PrimaryCtaBg
+                        hasActiveSearchSession -> DarkRefTheme.AccentAmber.copy(alpha = 0.16f)
+                        else -> DarkRefTheme.SurfaceCardElevated
+                    },
                     animationSpec = tween(durationMillis = 180),
                     label = "SearchToggleBg"
                 )
+                val searchBorderColor = if (!isSearchExpanded && hasActiveSearchSession) {
+                    DarkRefTheme.AccentAmber.copy(alpha = 0.55f)
+                } else {
+                    DarkRefTheme.HairlineBorder
+                }
+                val searchDesc = when {
+                    isSearchExpanded -> "Закрити пошук"
+                    hasActiveSearchSession -> "Повернутися до пошуку"
+                    else -> "Пошук"
+                }
                 val (searchInteraction, searchScale) = rememberTactilePressScale(pressedScale = 0.91f)
                 Box(
                     modifier = Modifier
@@ -140,10 +159,11 @@ fun AppTopBar(
                             scaleX = searchScale
                             scaleY = searchScale
                         }
-                        .size(40.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .background(searchBg)
-                        .border(0.75.dp, DarkRefTheme.HairlineBorder, CircleShape)
+                        .border(0.75.dp, searchBorderColor, CircleShape)
+                        .semantics { role = Role.Button }
                         .clickable(
                             interactionSource = searchInteraction,
                             indication = LocalIndication.current
@@ -152,8 +172,12 @@ fun AppTopBar(
                 ) {
                     Icon(
                         imageVector = if (isSearchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                        contentDescription = "Пошук",
-                        tint = if (isSearchExpanded) DarkRefTheme.PrimaryCtaFg else DarkRefTheme.TextPrimary,
+                        contentDescription = searchDesc,
+                        tint = when {
+                            isSearchExpanded -> DarkRefTheme.PrimaryCtaFg
+                            hasActiveSearchSession -> DarkRefTheme.AccentAmber
+                            else -> DarkRefTheme.TextPrimary
+                        },
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -162,7 +186,7 @@ fun AppTopBar(
             if (onEqualizerClick != null) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .background(DarkRefTheme.SurfaceCardElevated)
                         .clickable { onEqualizerClick() },
@@ -170,7 +194,7 @@ fun AppTopBar(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Tune,
-                        contentDescription = "Equalizer",
+                        contentDescription = "Еквалайзер",
                         tint = DarkRefTheme.TextPrimary,
                         modifier = Modifier.size(19.dp)
                     )
@@ -180,7 +204,7 @@ fun AppTopBar(
             if (onSettingsClick != null) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .background(DarkRefTheme.SurfaceCardElevated)
                         .clickable { onSettingsClick() },
@@ -188,7 +212,7 @@ fun AppTopBar(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Settings",
+                        contentDescription = "Налаштування",
                         tint = DarkRefTheme.TextPrimary,
                         modifier = Modifier.size(19.dp)
                     )
@@ -196,12 +220,17 @@ fun AppTopBar(
             }
 
             // Profile Monogram Button
+            val profileDesc = if (currentUser.isNullOrBlank()) "Профіль (гість)" else "Профіль: $currentUser"
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(DarkRefTheme.SurfaceCard)
                     .border(0.75.dp, DarkRefTheme.HairlineBorder, CircleShape)
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = profileDesc
+                    }
                     .clickable { onAccountClick() },
                 contentAlignment = Alignment.Center
             ) {
@@ -216,7 +245,7 @@ fun AppTopBar(
                 } else {
                     Icon(
                         imageVector = Icons.Rounded.PersonOutline,
-                        contentDescription = "Профіль",
+                        contentDescription = null,
                         tint = DarkRefTheme.TextSecondary,
                         modifier = Modifier.size(20.dp)
                     )
