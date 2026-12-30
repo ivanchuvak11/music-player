@@ -8,10 +8,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLifecycleOwner as UiLifecycleOwner
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.musicplayer.android.core.audio.AudioTrack
 import com.musicplayer.android.core.audio.PlaybackSettingsStore
 import com.musicplayer.android.core.overlay.OverlayPillService
@@ -82,7 +85,10 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = bgColor
                 ) {
-                    AppShell()
+                    // Compose UI 1.6 and Lifecycle 2.8.0 use separate composition locals.
+                    CompositionLocalProvider(LocalLifecycleOwner provides UiLifecycleOwner.current) {
+                        AppShell()
+                    }
                 }
             }
         }

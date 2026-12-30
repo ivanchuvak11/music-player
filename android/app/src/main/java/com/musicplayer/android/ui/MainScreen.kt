@@ -67,6 +67,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Piano
@@ -93,11 +94,16 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -134,11 +140,11 @@ import com.musicplayer.android.sortedByOrder
 import com.musicplayer.android.ui.components.*
 import com.musicplayer.android.ui.screens.*
 import com.musicplayer.android.ui.theme.*
-import com.musicplayer.android.core.viewmodel.SearchUiResults
 import com.musicplayer.android.core.database.PlayHistoryEntity
 import com.musicplayer.android.core.online.CuratedPlaylist
 import com.musicplayer.android.core.online.ExternalPlaylistSource
 import com.musicplayer.android.core.audio.AudioEffectsState
+import com.musicplayer.android.core.session.SessionManager
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.SoftwareKeyboardController
@@ -192,11 +198,9 @@ fun AppShell() {
     val localTracks by viewModel.localTracks.collectAsStateWithLifecycle()
     val trendingOnlineTracks by viewModel.trendingOnlineTracks.collectAsStateWithLifecycle()
     val searchUiResults by viewModel.searchUiResults.collectAsStateWithLifecycle()
-    val searchSuggestions by viewModel.searchSuggestions.collectAsStateWithLifecycle()
     val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val authStatus by viewModel.authStatusMessage.collectAsStateWithLifecycle()
-    val onlineSearchError by viewModel.onlineSearchError.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
 
     val audioEffectsState by viewModel.audioEffectsState.collectAsStateWithLifecycle()
@@ -260,7 +264,8 @@ fun AppShell() {
     var pendingDeletePlaylist by remember { mutableStateOf<LocalPlaylistEntity?>(null) }
 
     // Search and Selection States
-    var unifiedSearchQuery by rememberSaveable { mutableStateOf("") }
+    var searchInput by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    val unifiedSearchQuery = searchInput.text
     var isSearchExpanded by rememberSaveable { mutableStateOf(false) }
     var searchSourceFilter by rememberSaveable { mutableStateOf(SearchSourceFilter.ALL) }
     var isMultiSelectMode by remember { mutableStateOf(false) }
@@ -382,55 +387,229 @@ fun AppShell() {
         }
     }
 
-    // High-performance background search pipeline (computed on Dispatchers.Default, zero UI freeze)
-    LaunchedEffect(unifiedSearchQuery, isOnline) {
-        viewModel.updateSearchQuery(unifiedSearchQuery)
+    // Invalidate the previous epoch synchronously in the input handler, before the next frame.
+    fun changeSearchInput(value: TextFieldValue, filter: SearchSourceFilter = searchSourceFilter) {
+        searchInput = value
+        searchSourceFilter = filter
+        viewModel.updateSearchQuery(if (value.composition == null) value.text else "", filter)
     }
 
-    // Permission launcher
-    val multiplePermissionsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissionsMap ->
-        val audioGranted = permissionsMap[Manifest.permission.READ_MEDIA_AUDIO] == true ||
-            permissionsMap[Manifest.permission.READ_EXTERNAL_STORAGE] == true
-        if (audioGranted) {
-            viewModel.loadLocalTracks()
-        }
+    fun changeSearch(query: String) {
+        changeSearchInput(TextFieldValue(query, TextRange(query.length)))
     }
 
-    LaunchedEffect(Unit) {
-        val permissionsToRequest = mutableListOf<String>()
-        val audioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    LaunchedEffect(isOnline) {
+        viewModel.updateSearchQuery(if (searchInput.composition == null) searchInput.text else "", searchSourceFilter)
+    }
+
+    // Contextual runtime permissions (never request on cold start; never nag after refusal)
+    val sessionManager = remember(app) { (app as MusicPlayerApp).container.sessionManager }
+    val audioPermissionName = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_AUDIO
         } else {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
-        if (androidx.core.content.ContextCompat.checkSelfPermission(context, audioPerm) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            permissionsToRequest.add(audioPerm)
+    }
+    fun checkAudioPermissionGranted(): Boolean =
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            audioPermissionName
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    fun checkNotificationPermissionGranted(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         } else {
+            true
+        }
+
+    fun checkBluetoothPermissionGranted(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
+    var hasAudioPermission by remember { mutableStateOf(checkAudioPermissionGranted()) }
+    var hasNotificationPermission by remember { mutableStateOf(checkNotificationPermissionGranted()) }
+    var hasBluetoothPermission by remember { mutableStateOf(checkBluetoothPermissionGranted()) }
+    var showNotificationRationaleBanner by rememberSaveable { mutableStateOf(false) }
+    var bluetoothHintDismissed by remember {
+        mutableStateOf(sessionManager.isPermissionRationaleDismissed("bluetooth"))
+    }
+
+    fun openAppPermissionSettings() {
+        val settingsIntent = android.content.Intent(
+            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.fromParts("package", context.packageName, null)
+        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(settingsIntent) }.onFailure {
+            Toast.makeText(context, context.getString(R.string.permission_settings), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun shouldShowPermRationale(permission: String): Boolean {
+        val activity = context as? Activity ?: return false
+        return androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(activity, permission)
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val nowGranted = granted || checkAudioPermissionGranted()
+        hasAudioPermission = nowGranted
+        if (nowGranted) {
             viewModel.loadLocalTracks()
         }
+    }
 
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-            if (androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                permissionsToRequest.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotificationPermission = granted || checkNotificationPermissionGranted()
+        if (hasNotificationPermission) {
+            showNotificationRationaleBanner = false
+        }
+    }
+
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasBluetoothPermission = granted || checkBluetoothPermissionGranted()
+        if (hasBluetoothPermission) {
+            bluetoothHintDismissed = true
+        }
+    }
+
+    val requestAudioPermissionExplicitly: () -> Unit = {
+        val decision = SessionManager.decidePermissionAction(
+            isGranted = checkAudioPermissionGranted(),
+            wasPromptedBefore = sessionManager.wasPermissionPrompted(audioPermissionName),
+            shouldShowRationale = shouldShowPermRationale(audioPermissionName),
+            isRationaleDismissed = sessionManager.isPermissionRationaleDismissed("audio"),
+            explicitUserAction = true
+        )
+        when (decision) {
+            SessionManager.PermissionPromptDecision.ALREADY_GRANTED -> {
+                hasAudioPermission = true
+                viewModel.loadLocalTracks()
+            }
+            SessionManager.PermissionPromptDecision.OPEN_APP_SETTINGS -> {
+                Toast.makeText(context, context.getString(R.string.permission_audio_desc), Toast.LENGTH_LONG).show()
+                openAppPermissionSettings()
+            }
+            else -> {
+                sessionManager.markPermissionPrompted(audioPermissionName)
+                audioPermissionLauncher.launch(audioPermissionName)
             }
         }
+    }
 
+    val requestNotificationPermissionExplicitly: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                permissionsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
+            showNotificationRationaleBanner = false
+            val perm = Manifest.permission.POST_NOTIFICATIONS
+            val decision = SessionManager.decidePermissionAction(
+                isGranted = checkNotificationPermissionGranted(),
+                wasPromptedBefore = sessionManager.wasPermissionPrompted(perm),
+                shouldShowRationale = shouldShowPermRationale(perm),
+                isRationaleDismissed = sessionManager.isPermissionRationaleDismissed("notifications"),
+                explicitUserAction = true
+            )
+            when (decision) {
+                SessionManager.PermissionPromptDecision.ALREADY_GRANTED -> {
+                    hasNotificationPermission = true
+                }
+                SessionManager.PermissionPromptDecision.OPEN_APP_SETTINGS -> {
+                    Toast.makeText(context, context.getString(R.string.permission_notification_desc), Toast.LENGTH_LONG).show()
+                    openAppPermissionSettings()
+                }
+                else -> {
+                    sessionManager.markPermissionPrompted(perm)
+                    notificationPermissionLauncher.launch(perm)
+                }
             }
         }
+    }
 
+    val requestBluetoothPermissionExplicitly: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                permissionsToRequest.add(Manifest.permission.BLUETOOTH_CONNECT)
+            val perm = Manifest.permission.BLUETOOTH_CONNECT
+            val decision = SessionManager.decidePermissionAction(
+                isGranted = checkBluetoothPermissionGranted(),
+                wasPromptedBefore = sessionManager.wasPermissionPrompted(perm),
+                shouldShowRationale = shouldShowPermRationale(perm),
+                isRationaleDismissed = sessionManager.isPermissionRationaleDismissed("bluetooth"),
+                explicitUserAction = true
+            )
+            when (decision) {
+                SessionManager.PermissionPromptDecision.ALREADY_GRANTED -> {
+                    hasBluetoothPermission = true
+                }
+                SessionManager.PermissionPromptDecision.OPEN_APP_SETTINGS -> {
+                    Toast.makeText(context, context.getString(R.string.permission_bluetooth_desc), Toast.LENGTH_LONG).show()
+                    openAppPermissionSettings()
+                }
+                else -> {
+                    sessionManager.markPermissionPrompted(perm)
+                    bluetoothPermissionLauncher.launch(perm)
+                }
             }
         }
+    }
 
-        if (permissionsToRequest.isNotEmpty()) {
-            multiplePermissionsLauncher.launch(permissionsToRequest.toTypedArray())
+    // Silent startup check: load local tracks only if permission was already granted earlier
+    LaunchedEffect(Unit) {
+        if (checkAudioPermissionGranted()) {
+            hasAudioPermission = true
+            viewModel.loadLocalTracks()
+        }
+    }
+
+    // Recovery observer: detect permissions granted in Android System Settings upon returning
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val audioNow = checkAudioPermissionGranted()
+                val hadAudio = hasAudioPermission
+                hasAudioPermission = audioNow
+                if (!hadAudio && audioNow) {
+                    viewModel.loadLocalTracks()
+                }
+                val notifNow = checkNotificationPermissionGranted()
+                hasNotificationPermission = notifNow
+                if (notifNow) {
+                    showNotificationRationaleBanner = false
+                }
+                hasBluetoothPermission = checkBluetoothPermissionGranted()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Offer non-blocking notification rationale once when playback actually starts (never after refusal)
+    LaunchedEffect(isPlaybackPlaying, hasNotificationPermission) {
+        if (isPlaybackPlaying && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+            val perm = Manifest.permission.POST_NOTIFICATIONS
+            val decision = SessionManager.decidePermissionAction(
+                isGranted = false,
+                wasPromptedBefore = sessionManager.wasPermissionPrompted(perm),
+                shouldShowRationale = shouldShowPermRationale(perm),
+                isRationaleDismissed = sessionManager.isPermissionRationaleDismissed("notifications"),
+                explicitUserAction = false
+            )
+            if (decision == SessionManager.PermissionPromptDecision.SHOW_CONTEXTUAL_RATIONALE) {
+                showNotificationRationaleBanner = true
+            }
         }
     }
 
@@ -531,6 +710,9 @@ fun AppShell() {
     val homeListState = rememberLazyListState()
     val featuredRowState = rememberLazyListState()
     val similarRowState = rememberLazyListState()
+    var homeDiscoveryMode by rememberSaveable { mutableStateOf(HomeDiscoveryMode.PLAYLISTS) }
+    val homePlaylistRowState = rememberLazyListState()
+    val homeGenreRowState = rememberLazyListState()
     val radioListState = rememberLazyListState()
     val onDeviceListState = rememberLazyListState()
     val favoritesListState = rememberLazyListState()
@@ -549,15 +731,15 @@ fun AppShell() {
     }
 
     val currentTabTitle = when {
-        unifiedSearchQuery.isNotBlank() -> "Пошук"
+        isSearchExpanded -> "Пошук"
         currentTab == NavigationTab.HOME -> homeGreeting
         currentTab == NavigationTab.RADIO -> "Радіоефір"
-        currentTab == NavigationTab.LIBRARY -> "Бібліотека"
+        currentTab == NavigationTab.LIBRARY -> "Медіатека"
         else -> "Профіль"
     }
 
     val currentTabSubtitle = when {
-        unifiedSearchQuery.isNotBlank() -> "Пошук треків і виконавців"
+        isSearchExpanded -> "Пошук треків і виконавців"
         currentTab == NavigationTab.HOME -> "Персональний потік"
         currentTab == NavigationTab.RADIO -> "Живі хвилі · FM"
         currentTab == NavigationTab.LIBRARY -> "Треки та плейлісти"
@@ -572,31 +754,41 @@ fun AppShell() {
         }
     }
 
+    // Reset search scroll offset only when query or filter genuinely changes (preserve across tab/sheet returns)
+    var lastScrolledSearchKey by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(unifiedSearchQuery, searchSourceFilter) {
+        val key = "${unifiedSearchQuery.trim()}::${searchSourceFilter.name}"
+        if (lastScrolledSearchKey.isNotEmpty() && lastScrolledSearchKey != key) {
+            searchListState.scrollToItem(0)
+        }
+        lastScrolledSearchKey = key
+    }
+
     LaunchedEffect(isSearchExpanded) {
         if (isSearchExpanded) {
-            kotlinx.coroutines.delay(80)
-            try {
-                searchFocusRequester.requestFocus()
-            } catch (_: Exception) {
+            if (unifiedSearchQuery.isBlank()) {
+                kotlinx.coroutines.delay(80)
+                try {
+                    searchFocusRequester.requestFocus()
+                } catch (_: Exception) {
+                }
             }
         } else {
             keyboardController?.hide()
         }
     }
 
-    BackHandler(enabled = currentTab == NavigationTab.LIBRARY && isMultiSelectMode) {
+    BackHandler(enabled = currentTab == NavigationTab.LIBRARY && isMultiSelectMode && !isSearchExpanded) {
         isMultiSelectMode = false
         selectedTrackIds = emptySet()
     }
 
-    BackHandler(enabled = currentTab == NavigationTab.LIBRARY && (isLibrarySearchVisible || librarySearchQuery.isNotEmpty())) {
+    BackHandler(enabled = currentTab == NavigationTab.LIBRARY && (isLibrarySearchVisible || librarySearchQuery.isNotEmpty()) && !isSearchExpanded) {
         isLibrarySearchVisible = false
         librarySearchQuery = ""
     }
 
-    BackHandler(enabled = unifiedSearchQuery.isNotEmpty() || isSearchExpanded) {
-        unifiedSearchQuery = ""
-        searchSourceFilter = SearchSourceFilter.ALL
+    BackHandler(enabled = isSearchExpanded) {
         isSearchExpanded = false
         keyboardController?.hide()
         focusManager.clearFocus()
@@ -628,13 +820,11 @@ fun AppShell() {
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 // MAIN CONTENT BY SELECTED TAB OR SEARCH
-            if (unifiedSearchQuery.isNotBlank()) {
+            if (isSearchExpanded) {
                 SearchScreen(
                     unifiedSearchQuery = unifiedSearchQuery,
                     searchUiResults = searchUiResults,
-                    searchSuggestions = searchSuggestions,
                     searchSourceFilter = searchSourceFilter,
-                    onlineSearchError = onlineSearchError,
                     currentOrRememberedTrack = currentOrRememberedTrack,
                     isPlaybackPlaying = isPlaybackPlaying,
                     favoriteTrackIds = favoriteTrackIds,
@@ -643,8 +833,10 @@ fun AppShell() {
                     keyboardController = keyboardController,
                     focusManager = focusManager,
                     viewModel = viewModel,
-                    onSearchSourceFilterChange = { searchSourceFilter = it },
-                    onQueryChange = { unifiedSearchQuery = it },
+                    hasAudioPermission = hasAudioPermission,
+                    onRequestAudioPermission = requestAudioPermissionExplicitly,
+                    onSearchSourceFilterChange = { changeSearchInput(searchInput, it) },
+                    onQueryChange = { changeSearch(it) },
                     onOpenExternalPlaylists = { showExternalPlaylistsDialog = true },
                     onOpenNowPlaying = { showNowPlayingSheet = true },
                     onAddTrackToPlaylist = { track -> tracksToAddToPlaylist = listOf(track) },
@@ -676,6 +868,10 @@ fun AppShell() {
                             homeListState = homeListState,
                             featuredRowState = featuredRowState,
                             similarRowState = similarRowState,
+                            discoveryMode = homeDiscoveryMode,
+                            onDiscoveryModeChange = { homeDiscoveryMode = it },
+                            playlistRowState = homePlaylistRowState,
+                            genreRowState = homeGenreRowState,
                             listContentPadding = listContentPadding,
                             viewModel = viewModel,
                             onOpenExternalPlaylists = { showExternalPlaylistsDialog = true },
@@ -728,6 +924,8 @@ fun AppShell() {
                             headerHeightDp = headerHeightDp,
                             listContentPadding = listContentPadding,
                             viewModel = viewModel,
+                            hasAudioPermission = hasAudioPermission,
+                            onRequestAudioPermission = requestAudioPermissionExplicitly,
                             onLibrarySubTabChange = { librarySubTab = it },
                             onLibrarySearchQueryChange = { librarySearchQuery = it },
                             onSetLibrarySearchVisible = { isLibrarySearchVisible = it },
@@ -779,6 +977,18 @@ fun AppShell() {
                                 librarySubTab = LibrarySubTab.ON_DEVICE
                                 currentTab = NavigationTab.LIBRARY
                             },
+                            hasNotificationPermission = hasNotificationPermission,
+                            onRequestNotificationPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                requestNotificationPermissionExplicitly
+                            } else {
+                                null
+                            },
+                            hasBluetoothPermission = hasBluetoothPermission,
+                            onRequestBluetoothPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                requestBluetoothPermissionExplicitly
+                            } else {
+                                null
+                            },
                             onCheckForUpdates = {
                                 coroutineScope.launch {
                                     val release = AppUpdateManager.checkForUpdate(context, force = true)
@@ -797,7 +1007,7 @@ fun AppShell() {
             }
 
             // TRANSLUCENT GRADIENT TOP HEADER (seamless frosted-glass fade over scrolled content, 120fps across all Android versions)
-            val isSearchHeaderOpen = isSearchExpanded || unifiedSearchQuery.isNotBlank()
+            val isSearchHeaderOpen = isSearchExpanded
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -818,32 +1028,31 @@ fun AppShell() {
                     onAccountClick = { showAccountDialog = true },
                     tabTitle = currentTabTitle,
                     subtitle = currentTabSubtitle,
-                    isSearchExpanded = isSearchExpanded || unifiedSearchQuery.isNotBlank(),
-                    onSearchToggleClick = if (currentTab == NavigationTab.PROFILE) null else {
-                        {
-                            if (isSearchExpanded || unifiedSearchQuery.isNotBlank()) {
-                                unifiedSearchQuery = ""
-                                searchSourceFilter = SearchSourceFilter.ALL
-                                viewModel.searchYouTube("")
-                                isSearchExpanded = false
-                                keyboardController?.hide()
-                                focusManager.clearFocus()
-                            } else {
-                                isSearchExpanded = true
-                            }
+                    isSearchExpanded = isSearchExpanded,
+                    hasActiveSearchSession = unifiedSearchQuery.isNotBlank(),
+                    onSearchToggleClick = {
+                        if (isSearchExpanded) {
+                            isSearchExpanded = false
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
+                        } else {
+                            isSearchExpanded = true
                         }
                     }
                 )
 
                 AnimatedVisibility(
-                    visible = isSearchExpanded || unifiedSearchQuery.isNotBlank(),
+                    visible = isSearchExpanded,
                     enter = fadeIn() + expandVertically(),
                     exit = fadeOut() + shrinkVertically()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
-                            value = unifiedSearchQuery,
-                            onValueChange = { unifiedSearchQuery = it },
+                            value = searchInput,
+                            onValueChange = { value ->
+                                // Losing focus can finish composition after the field was closed.
+                                if (isSearchExpanded || searchInput.text.isNotEmpty()) changeSearchInput(value)
+                            },
                             placeholder = {
                                 Text(
                                     stringResource(R.string.search_placeholder),
@@ -860,7 +1069,11 @@ fun AppShell() {
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(
                                 onSearch = {
-                                    val trimmed = unifiedSearchQuery.trim()
+                                    // Gboard can send the explicit search action with the word still composing.
+                                    if (searchInput.composition != null) {
+                                        changeSearchInput(searchInput.copy(composition = null))
+                                    }
+                                    val trimmed = searchInput.text.trim()
                                     if (trimmed.isNotBlank()) {
                                         viewModel.saveSearchToHistory(trimmed)
                                     }
@@ -871,23 +1084,24 @@ fun AppShell() {
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Rounded.Search,
-                                    contentDescription = "Search",
+                                    contentDescription = null,
                                     tint = if (unifiedSearchQuery.isNotEmpty()) DarkRefTheme.AccentAmber else DarkRefTheme.TextSecondary,
                                     modifier = Modifier.size(20.dp)
                                 )
                             },
                             trailingIcon = {
                                 IconButton(onClick = {
-                                    unifiedSearchQuery = ""
-                                    searchSourceFilter = SearchSourceFilter.ALL
-                                    viewModel.searchYouTube("")
-                                    isSearchExpanded = false
-                                    keyboardController?.hide()
-                                    focusManager.clearFocus()
+                                    if (unifiedSearchQuery.isNotEmpty()) {
+                                        changeSearch("")
+                                    } else {
+                                        isSearchExpanded = false
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus()
+                                    }
                                 }) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Close Search",
+                                        contentDescription = if (unifiedSearchQuery.isNotEmpty()) "Очистити запит" else "Закрити пошук",
                                         tint = DarkRefTheme.TextSecondary,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -963,9 +1177,8 @@ fun AppShell() {
                                                         modifier = Modifier
                                                             .clip(RoundedCornerShape(6.dp))
                                                             .clickable {
-                                                                unifiedSearchQuery = historyItem
+                                                                changeSearch(historyItem)
                                                                 viewModel.saveSearchToHistory(historyItem)
-                                                                viewModel.updateSearchQuery(historyItem)
                                                             }
                                                             .padding(top = 2.dp, bottom = 2.dp, end = 4.dp)
                                                     ) {
@@ -1008,12 +1221,75 @@ fun AppShell() {
             }
         }
 
-        // BOTTOM DOCK (MiniPlayer + BottomNavBar — solid surface, zero alpha overlay overdraw)
+        // BOTTOM DOCK (Contextual notification banner + MiniPlayer + BottomNavBar — solid surface, zero alpha overlay overdraw)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(DarkRefTheme.BackgroundDark)
         ) {
+            AnimatedVisibility(
+                visible = showNotificationRationaleBanner && !hasNotificationPermission,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = DarkRefTheme.SurfaceCardElevated,
+                    border = BorderStroke(1.dp, DarkRefTheme.AccentAmber.copy(alpha = 0.38f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, top = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsNone,
+                            contentDescription = null,
+                            tint = DarkRefTheme.AccentAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.permission_notification_desc),
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            color = DarkRefTheme.TextSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = requestNotificationPermissionExplicitly,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 36.dp)
+                        ) {
+                            Text(
+                                text = "Дозволити",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DarkRefTheme.AccentAmber
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                sessionManager.setPermissionRationaleDismissed("notifications", true)
+                                showNotificationRationaleBanner = false
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Не зараз",
+                                tint = DarkRefTheme.TextMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             if (currentOrRememberedTrack != null) {
                 Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                     IsolatedMiniPlayer(
@@ -1030,8 +1306,6 @@ fun AppShell() {
                 selectedTab = currentTab,
                 onTabSelected = {
                     currentTab = it
-                    unifiedSearchQuery = ""
-                    searchSourceFilter = SearchSourceFilter.ALL
                     isSearchExpanded = false
                     keyboardController?.hide()
                     focusManager.clearFocus()
@@ -1051,9 +1325,24 @@ fun AppShell() {
     }
 
     if (showEqualizerDialog) {
+        val showBtHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            !hasBluetoothPermission &&
+            SessionManager.decidePermissionAction(
+                isGranted = false,
+                wasPromptedBefore = sessionManager.wasPermissionPrompted(Manifest.permission.BLUETOOTH_CONNECT),
+                shouldShowRationale = shouldShowPermRationale(Manifest.permission.BLUETOOTH_CONNECT),
+                isRationaleDismissed = bluetoothHintDismissed,
+                explicitUserAction = false
+            ) == SessionManager.PermissionPromptDecision.SHOW_CONTEXTUAL_RATIONALE
         EqualizerDialog(
             viewModel = viewModel,
             audioEffectsState = audioEffectsState,
+            showBluetoothHint = showBtHint,
+            onRequestBluetoothPermission = requestBluetoothPermissionExplicitly,
+            onDismissBluetoothHint = {
+                sessionManager.setPermissionRationaleDismissed("bluetooth", true)
+                bluetoothHintDismissed = true
+            },
             onDismiss = { showEqualizerDialog = false }
         )
     }
@@ -1368,6 +1657,10 @@ private fun IsolatedProfileTab(
     onOpenFavorites: () -> Unit,
     onOpenPlaylists: () -> Unit,
     onOpenOnDeviceLibrary: () -> Unit,
+    hasNotificationPermission: Boolean = true,
+    onRequestNotificationPermission: (() -> Unit)? = null,
+    hasBluetoothPermission: Boolean = true,
+    onRequestBluetoothPermission: (() -> Unit)? = null,
     onCheckForUpdates: (() -> Unit)? = null
 ) {
     val isSleepTimerActive by viewModel.isSleepTimerActive.collectAsStateWithLifecycle()
@@ -1397,6 +1690,10 @@ private fun IsolatedProfileTab(
         onOpenFavorites = onOpenFavorites,
         onOpenPlaylists = onOpenPlaylists,
         onOpenOnDeviceLibrary = onOpenOnDeviceLibrary,
+        hasNotificationPermission = hasNotificationPermission,
+        onRequestNotificationPermission = onRequestNotificationPermission,
+        hasBluetoothPermission = hasBluetoothPermission,
+        onRequestBluetoothPermission = onRequestBluetoothPermission,
         onCheckForUpdates = onCheckForUpdates
     )
 }

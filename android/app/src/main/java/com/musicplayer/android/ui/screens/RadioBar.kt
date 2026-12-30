@@ -221,7 +221,7 @@ fun RadioBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SkipPrevious,
-                    contentDescription = "Previous",
+                    contentDescription = "Попередня станція",
                     tint = DarkRefTheme.TextSecondary,
                     modifier = Modifier.size(19.dp)
                 )
@@ -245,7 +245,7 @@ fun RadioBar(
             ) {
                 Icon(
                     imageVector = if (isCurrentStationPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isCurrentStationPlaying) "Pause" else "Play",
+                    contentDescription = if (isCurrentStationPlaying) "Пауза" else "Відтворити",
                     tint = DarkRefTheme.PrimaryCtaFg,
                     modifier = Modifier.size(19.dp)
                 )
@@ -267,7 +267,7 @@ fun RadioBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = "Next",
+                    contentDescription = "Наступна станція",
                     tint = DarkRefTheme.TextSecondary,
                     modifier = Modifier.size(19.dp)
                 )
@@ -524,7 +524,7 @@ fun RadioBar(
                 animationSpec = tween(160),
                 label = "FmDialWellBorder"
             )
-            val dialCd = stringResource(R.string.radio_title) + " FM dial " + activeFmText
+            val dialCd = stringResource(R.string.radio_title) + " FM-шкала " + activeFmText
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

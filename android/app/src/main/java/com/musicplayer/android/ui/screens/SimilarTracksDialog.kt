@@ -97,11 +97,11 @@ fun SimilarTracksDialog(
 
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close",
+                        contentDescription = "Закрити",
                         tint = DarkRefTheme.TextSecondary,
                         modifier = Modifier.size(20.dp)
                     )
@@ -323,11 +323,11 @@ fun SimilarTracksDialog(
                                         viewModel.playQueue(similarTracks, idx)
                                         onDismiss()
                                     },
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.size(40.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = "Play",
+                                        contentDescription = "Відтворити",
                                         tint = DarkRefTheme.AccentMint,
                                         modifier = Modifier.size(20.dp)
                                     )

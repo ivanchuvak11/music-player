@@ -6,8 +6,9 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
@@ -23,7 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,7 +35,7 @@ import com.musicplayer.android.ui.theme.DarkRefTheme
 enum class NavigationTab(val title: String, val icon: ImageVector) {
     HOME("Головна", Icons.Rounded.Home),
     RADIO("Радіо", Icons.Rounded.Radio),
-    LIBRARY("Бібліотека", Icons.Rounded.LibraryMusic),
+    LIBRARY("Медіатека", Icons.Rounded.LibraryMusic),
     PROFILE("Профіль", Icons.Rounded.Person)
 }
 
@@ -56,8 +59,9 @@ fun BottomNavBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(62.dp)
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+                .heightIn(min = 62.dp)
+                .selectableGroup()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -87,9 +91,14 @@ fun BottomNavBar(
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable { onTabSelected(tab) }
-                        .padding(vertical = 3.dp),
+                        .selectable(
+                            selected = isSelected,
+                            onClick = { onTabSelected(tab) },
+                            role = Role.Tab
+                        )
+                        .padding(horizontal = 2.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -103,17 +112,19 @@ fun BottomNavBar(
                     ) {
                         Icon(
                             imageVector = tab.icon,
-                            contentDescription = tab.title,
+                            contentDescription = null,
                             tint = iconTint,
                             modifier = Modifier.size(21.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = tab.title,
                         fontSize = 11.sp,
+                        lineHeight = 14.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         color = labelTint,
+                        textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

@@ -140,8 +140,11 @@ import com.musicplayer.android.core.online.CuratedPlaylist
 import com.musicplayer.android.core.online.ExternalPlaylistSource
 import com.musicplayer.android.core.audio.AudioEffectsState
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.vector.ImageVector
 
@@ -173,6 +176,8 @@ fun LibraryScreen(
     headerHeightDp: Dp,
     listContentPadding: PaddingValues,
     viewModel: MainPlayerViewModel,
+    hasAudioPermission: Boolean = true,
+    onRequestAudioPermission: (() -> Unit)? = null,
     onLibrarySubTabChange: (LibrarySubTab) -> Unit,
     onLibrarySearchQueryChange: (String) -> Unit,
     onSetLibrarySearchVisible: (Boolean) -> Unit,
@@ -197,6 +202,20 @@ fun LibraryScreen(
                                 Triple(LibrarySubTab.FAVORITES, "Улюблені", Icons.Rounded.Favorite),
                                 Triple(LibrarySubTab.PLAYLISTS, "Плейлісти", Icons.AutoMirrored.Rounded.PlaylistPlay)
                             )
+                        }
+                        val configuration = LocalConfiguration.current
+                        val density = LocalDensity.current
+                        val fontScale = configuration.fontScale
+                        val showSubTabIcons = fontScale < 1.25f && configuration.screenWidthDp >= 350
+                        var subTabRowHeightPx by remember { mutableIntStateOf(0) }
+                        val subTabPillHeight = if (subTabRowHeightPx > 0) {
+                            with(density) { subTabRowHeightPx.toDp() }
+                        } else {
+                            42.dp
+                        }
+                        fun enqueueManually(track: AudioTrack) {
+                            viewModel.addToQueue(track)
+                            Toast.makeText(context, "Додано в чергу", Toast.LENGTH_SHORT).show()
                         }
                         Column(modifier = Modifier.fillMaxSize().padding(top = headerHeightDp)) {
                             Surface(
@@ -223,11 +242,17 @@ fun LibraryScreen(
                                         modifier = Modifier
                                             .offset(x = pillOffset)
                                             .width(tabWidth)
-                                            .height(38.dp)
+                                            .height(subTabPillHeight)
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(DarkRefTheme.PrimaryCtaBg)
                                     )
-                                    Row(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .selectableGroup()
+                                            .onSizeChanged { subTabRowHeightPx = it.height },
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         subTabs.forEach { (subTab, title, icon) ->
                                             val isSelected = librarySubTab == subTab
                                             val contentTint by animateColorAsState(
@@ -243,36 +268,44 @@ fun LibraryScreen(
                                             Row(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .height(38.dp)
+                                                    .heightIn(min = 42.dp)
                                                     .clip(RoundedCornerShape(12.dp))
-                                                    .clickable {
-                                                        if (librarySubTab != subTab) {
-                                                            onSetLibrarySearchVisible(false)
-                                                            onLibrarySearchQueryChange("")
+                                                    .selectable(
+                                                        selected = isSelected,
+                                                        role = Role.Tab,
+                                                        onClick = {
+                                                            if (librarySubTab != subTab) {
+                                                                onSetLibrarySearchVisible(false)
+                                                                onLibrarySearchQueryChange("")
+                                                            }
+                                                            onLibrarySubTabChange(subTab)
+                                                            if (subTab != LibrarySubTab.ON_DEVICE && isMultiSelectMode) {
+                                                                onSetMultiSelectMode(false)
+                                                                onSelectedTrackIdsChange(emptySet())
+                                                            }
                                                         }
-                                                        onLibrarySubTabChange(subTab)
-                                                        if (subTab != LibrarySubTab.ON_DEVICE && isMultiSelectMode) {
-                                                            onSetMultiSelectMode(false)
-                                                            onSelectedTrackIdsChange(emptySet())
-                                                        }
-                                                    }
-                                                    .padding(horizontal = 6.dp),
+                                                    )
+                                                    .padding(horizontal = 6.dp, vertical = 6.dp),
                                                 horizontalArrangement = Arrangement.Center,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Icon(
-                                                    imageVector = icon,
-                                                    contentDescription = null,
-                                                    tint = iconTint,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(5.dp))
+                                                if (showSubTabIcons) {
+                                                    Icon(
+                                                        imageVector = icon,
+                                                        contentDescription = null,
+                                                        tint = iconTint,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(5.dp))
+                                                }
                                                 Text(
                                                     text = title,
                                                     fontSize = 11.5.sp,
+                                                    lineHeight = 14.sp,
                                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                                     color = contentTint,
-                                                    maxLines = 1,
+                                                    textAlign = TextAlign.Center,
+                                                    maxLines = if (fontScale >= 1.35f) 2 else 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
@@ -472,13 +505,87 @@ fun LibraryScreen(
                                                 }
                                             }
 
+                                            if (!hasAudioPermission && onRequestAudioPermission != null) {
+                                                item(key = "library_audio_permission_card") {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(16.dp),
+                                                        color = DarkRefTheme.SurfaceCardElevated,
+                                                        border = BorderStroke(1.dp, DarkRefTheme.AccentAmber.copy(alpha = 0.35f)),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 4.dp)
+                                                    ) {
+                                                        Column(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(14.dp),
+                                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                                        ) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                            ) {
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .size(38.dp)
+                                                                        .clip(RoundedCornerShape(10.dp))
+                                                                        .background(DarkRefTheme.AccentAmber.copy(alpha = 0.16f)),
+                                                                    contentAlignment = Alignment.Center
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Rounded.PhoneAndroid,
+                                                                        contentDescription = null,
+                                                                        tint = DarkRefTheme.AccentAmber,
+                                                                        modifier = Modifier.size(20.dp)
+                                                                    )
+                                                                }
+                                                                Column(modifier = Modifier.weight(1f)) {
+                                                                    Text(
+                                                                        text = stringResource(R.string.permission_audio_title),
+                                                                        fontSize = 14.sp,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        color = DarkRefTheme.TextPrimary
+                                                                    )
+                                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                                    Text(
+                                                                        text = stringResource(R.string.permission_audio_desc),
+                                                                        fontSize = 12.sp,
+                                                                        lineHeight = 16.sp,
+                                                                        color = DarkRefTheme.TextSecondary
+                                                                    )
+                                                                }
+                                                            }
+                                                            Button(
+                                                                onClick = onRequestAudioPermission,
+                                                                shape = RoundedCornerShape(12.dp),
+                                                                colors = ButtonDefaults.buttonColors(
+                                                                    containerColor = DarkRefTheme.PrimaryCtaBg,
+                                                                    contentColor = DarkRefTheme.PrimaryCtaFg
+                                                                ),
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .heightIn(min = 44.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = stringResource(R.string.permission_grant),
+                                                                    fontSize = 13.sp,
+                                                                    fontWeight = FontWeight.Bold
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
                                             if (filteredOnDeviceTracks.isEmpty()) {
-                                                item(key = "empty_local_tracks") {
-                                                    LibraryEmptyState(
-                                                        icon = Icons.Rounded.PhoneAndroid,
-                                                        title = "На пристрої не знайдено аудіофайлів",
-                                                        subtitle = "Перевірте дозволи на доступ до сховища, завантажте треки з пошуку або очистіть фільтр"
-                                                    )
+                                                if (hasAudioPermission || onRequestAudioPermission == null) {
+                                                    item(key = "empty_local_tracks") {
+                                                        LibraryEmptyState(
+                                                            icon = Icons.Rounded.PhoneAndroid,
+                                                            title = "На пристрої не знайдено аудіофайлів",
+                                                            subtitle = "Додайте музику на телефон, завантажте треки з пошуку або очистіть фільтр"
+                                                        )
+                                                    }
                                                 }
                                             } else {
                                                 items(
@@ -514,7 +621,9 @@ fun LibraryScreen(
                                                         onToggleSelect = {
                                                             onSelectedTrackIdsChange(if (isSelected) selectedTrackIds - track.id else selectedTrackIds + track.id)
                                                         },
+                                                        onAddToQueue = { enqueueManually(track) },
                                                         onAddToPlaylist = { onAddTracksToPlaylist(listOf(track)) },
+                                                        onOpenPlayer = onOpenNowPlaying,
                                                         onPlaySimilar = {
                                                             onPlaySimilar(track)
                                                             viewModel.loadSimilarTracks(track)
@@ -608,7 +717,9 @@ fun LibraryScreen(
                                                         isCurrentTrack = isCurrent,
                                                         isPlayingThisTrack = isPlaying,
                                                         onToggleFavorite = { viewModel.toggleLocalFavorite(track) },
+                                                        onAddToQueue = { enqueueManually(track) },
                                                         onAddToPlaylist = { onAddTracksToPlaylist(listOf(track)) },
+                                                        onOpenPlayer = onOpenNowPlaying,
                                                         onPlaySimilar = {
                                                             onPlaySimilar(track)
                                                             viewModel.loadSimilarTracks(track)
@@ -899,10 +1010,10 @@ private fun LibraryCollectionHeaderCard(
                                 scaleX = playScale
                                 scaleY = playScale
                             }
-                            .height(36.dp)
+                            .heightIn(min = 40.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 11.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -926,7 +1037,7 @@ private fun LibraryCollectionHeaderCard(
 
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
                             .background(DarkRefTheme.SurfaceCard)
                             .border(1.dp, DarkRefTheme.HairlineBorder, CircleShape)
@@ -987,7 +1098,7 @@ private fun LibraryCollectionHeaderCard(
                     )
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
                             .background(searchBg)
                             .border(
@@ -1020,7 +1131,7 @@ private fun LibraryCollectionHeaderCard(
                     )
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
                             .background(multiSelectBg)
                             .border(1.dp, multiSelectBorder, CircleShape)

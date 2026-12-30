@@ -40,7 +40,7 @@
     <string name="search_placeholder">Пошук пісень, авторів чи радіо…</string>
     
     <!-- Tabs & Categories -->
-    <string name="tab_all">Всі</string>
+    <string name="tab_all">Усі</string>
     <string name="tab_local">Локальні</string>
     <string name="tab_online">Онлайн</string>
     <string name="tab_downloaded">Завантажені</string>
@@ -54,15 +54,15 @@
     <string name="empty_playlists_desc">Створюйте власні добірки та додавайте треки</string>
     
     <!-- Account & Auth -->
-    <string name="account_title">Акаунт та безпека</string>
-    <string name="account_guest">Гість (Вхід)</string>
+    <string name="account_title">Профіль та безпека</string>
+    <string name="account_guest">Гість (Увійти)</string>
     <string name="account_logged_in_as">Ви увійшли як:</string>
-    <string name="account_email_hint">Email або Username</string>
+    <string name="account_email_hint">Email або ім\'я користувача</string>
     <string name="account_password_hint">Пароль</string>
-    <string name="account_login_btn">🔑 Увійти</string>
-    <string name="account_register_btn">📝 Реєстрація</string>
-    <string name="account_logout_btn">🚪 Вийти з акаунту</string>
-    <string name="account_demo_btn">⚡ Демо-дані (ivan@example.com)</string>
+    <string name="account_login_btn">Увійти</string>
+    <string name="account_register_btn">Реєстрація</string>
+    <string name="account_logout_btn">Вийти з акаунта</string>
+    <string name="account_demo_btn">Демо-акаунт (ivan@example.com)</string>
     <string name="account_credentials_empty">Введіть email та пароль</string>
 
     <!-- Radio -->
@@ -93,10 +93,10 @@
     <string name="equalizer_disabled_toast">Еквалайзер вимкнено (чистий звук)</string>
 
     <!-- Sleep Timer -->
-    <string name="sleep_timer_title">Таймер сну (Sleep Timer)</string>
+    <string name="sleep_timer_title">Таймер сну</string>
     <string name="sleep_timer_btn">Сон</string>
     <string name="sleep_timer_active">Таймер активний</string>
-    <string name="sleep_timer_cancel">❌ Вимкнути таймер</string>
+    <string name="sleep_timer_cancel">Вимкнути таймер</string>
     <string name="sleep_timer_choose">Оберіть час, через який музика автоматично зупиниться:</string>
 
     <!-- Settings & Cache -->
@@ -190,4 +190,18 @@
     <string name="search_history_title">Історія пошуку</string>
     <string name="search_history_clear">Очистити</string>
     <string name="search_history_remove">Видалити</string>
+    <string name="home_featured_title">Популярне зараз</string>
+    <string name="home_play_all">Грати всі</string>
+    <string name="home_discover_music">Відкрий музику</string>
+    <string name="home_discovery_playlists">Готові плейлисти</string>
+    <string name="home_discovery_genres">Жанри та настрій</string>
+    <string name="home_discovery_playlists_hint">Підбірки, які можна слухати одразу</string>
+    <string name="home_discovery_genres_hint">Знайди музику за стилем або настроєм</string>
+    <string name="home_discovery_playlists_empty">Поки немає готових добірок</string>
+    <string name="home_discovery_genres_empty">Поки немає доступних жанрів</string>
+    <string name="home_open_youtube_playlists">Плейлисти YouTube</string>
+    <string name="home_open_playlist">Відкрити плейлист «%1$s»</string>
+    <string name="home_play_playlist">Грати плейлист «%1$s»</string>
+    <string name="home_open_genre">Відкрити жанр «%1$s»</string>
+
 </resources>

@@ -162,6 +162,10 @@ fun HomeScreen(
     homeListState: LazyListState,
     featuredRowState: LazyListState,
     similarRowState: LazyListState,
+    discoveryMode: HomeDiscoveryMode,
+    onDiscoveryModeChange: (HomeDiscoveryMode) -> Unit,
+    playlistRowState: LazyListState,
+    genreRowState: LazyListState,
     listContentPadding: PaddingValues,
     viewModel: MainPlayerViewModel,
     onOpenExternalPlaylists: () -> Unit,
@@ -169,23 +173,16 @@ fun HomeScreen(
     handleTrackPlayPause: (AudioTrack, () -> Unit) -> Unit,
     playOnlineSafely: (() -> Unit) -> Unit
 ) {
-                        // TAB 1: HOME (Featured + Similar + History + Curated Playlists + Genres)
                         val featuredTracks = remember(trendingOnlineTracks, localTracks) {
-                            val raw = if (trendingOnlineTracks.isNotEmpty()) {
-                                trendingOnlineTracks.take(12) + localTracks.take(4)
-                            } else {
-                                localTracks.take(6)
-                            }
-                            raw.distinctBy { it.id }
+                            homeFeaturedTracks(trendingOnlineTracks, localTracks)
+                        }
+                        val featuredQueue = remember(featuredTracks, isOnline, downloadedTrackIds) {
+                            homePlayableFeaturedTracks(featuredTracks, isOnline, downloadedTrackIds)
                         }
                         val recentHistory = remember(playHistory) {
                             playHistory.distinctBy { it.trackId }.take(4)
                         }
-                        LaunchedEffect(featuredTracks.isNotEmpty()) {
-                            if (featuredTracks.isNotEmpty() && homeListState.firstVisibleItemIndex <= 1) {
-                                homeListState.scrollToItem(0)
-                            }
-                        }
+
 
                         LazyColumn(
                             state = homeListState,
@@ -193,92 +190,85 @@ fun HomeScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             contentPadding = listContentPadding
                         ) {
-                            // 1. Section: New Releases / Featured Cards ("Популярне зараз" + "▶ Усі")
+                            // Compact featured shelf. A single playable queue drives both actions.
                             if (featuredTracks.isNotEmpty()) {
                                 item(key = "home_featured_header") {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 2.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "Популярне зараз",
-                                            letterSpacing = (-0.4).sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 19.sp,
-                                            color = DarkRefTheme.TextPrimary
-                                        )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .clickable {
-                                                    if (isOnline) {
-                                                        viewModel.playQueue(featuredTracks, 0)
-                                                    } else {
-                                                        val offlinePlayable = featuredTracks.filter { tr ->
-                                                            tr.isLocal || downloadedTrackIds.any { id -> areTrackIdsEqual(id, tr.id) }
-                                                        }
-                                                        if (offlinePlayable.isNotEmpty()) {
-                                                            viewModel.playQueue(offlinePlayable, 0)
+                                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                        val layout = homeShelfLayout(maxWidth.value, LocalDensity.current.fontScale)
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.home_featured_title),
+                                                    modifier = Modifier.weight(1f),
+                                                    letterSpacing = (-0.4).sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 20.sp,
+                                                    color = DarkRefTheme.TextPrimary
+                                                )
+                                                TextButton(
+                                                    modifier = Modifier.heightIn(min = 48.dp),
+                                                    onClick = {
+                                                        if (featuredQueue.isNotEmpty()) {
+                                                            viewModel.playQueue(featuredQueue, 0)
                                                         } else {
                                                             playOnlineSafely {}
                                                         }
-                                                    }
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.PlayArrow,
+                                                        contentDescription = null,
+                                                        tint = DarkRefTheme.AccentAmber,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text(
+                                                        text = stringResource(R.string.home_play_all),
+                                                        color = DarkRefTheme.AccentAmber,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
                                                 }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.PlayArrow,
-                                                contentDescription = null,
-                                                tint = DarkRefTheme.AccentAmber,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = "Усі",
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = DarkRefTheme.AccentAmber
-                                            )
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    LazyRow(
-                                        state = featuredRowState,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        items(
-                                            items = featuredTracks,
-                                            key = { "feat_${it.id}" },
-                                            contentType = { "featured" }
-                                        ) { track ->
-                                            val isCurrent = areTrackIdsEqual(currentOrRememberedTrack?.id, track.id)
-                                            val isPlaying = isCurrent && isPlaybackPlaying
-                                            FeaturedTrackCard(
-                                                track = track,
-                                                onPlay = {
-                                                    val isOfflinePlayable = track.isLocal ||
-                                                        downloadedTrackIds.any { areTrackIdsEqual(it, track.id) }
-                                                    handleTrackPlayPause(track) {
-                                                        if (isOfflinePlayable || isOnline) {
-                                                            val idx = featuredTracks.indexOf(track).coerceAtLeast(0)
-                                                            viewModel.playQueue(featuredTracks, idx)
-                                                            onOpenNowPlaying()
-                                                        } else {
-                                                            playOnlineSafely {}
+                                            }
+                                            LazyRow(
+                                                state = featuredRowState,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                items(
+                                                    items = featuredTracks,
+                                                    key = { "feat_${it.id}" },
+                                                    contentType = { "featured" }
+                                                ) { track ->
+                                                    val isCurrent = areTrackIdsEqual(currentOrRememberedTrack?.id, track.id)
+                                                    FeaturedTrackCard(
+                                                        track = track,
+                                                        isCurrentTrack = isCurrent,
+                                                        isPlayingThisTrack = isCurrent && isPlaybackPlaying,
+                                                        cardWidth = layout.cardWidthDp.dp,
+                                                        artworkSize = layout.artworkSizeDp.dp,
+                                                        onPlay = {
+                                                            handleTrackPlayPause(track) {
+                                                                val idx = featuredQueue.indexOfFirst { it.id == track.id }
+                                                                if (idx >= 0) {
+                                                                    viewModel.playQueue(featuredQueue, idx)
+                                                                    onOpenNowPlaying()
+                                                                } else {
+                                                                    playOnlineSafely {}
+                                                                }
+                                                            }
                                                         }
-                                                    }
-                                                },
-                                                isCurrentTrack = isCurrent,
-                                                isPlayingThisTrack = isPlaying
-                                            )
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
+
 
                             // Section: Unboxed Quick-Picks 3-row horizontal shelves ("Схоже за контекстом")
                             if (isHomeSimilarLoading || homeSimilarTracks.isNotEmpty()) {
@@ -327,7 +317,7 @@ fun HomeScreen(
                                                     }
                                                 ) {
                                                     Row(
-                                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                                        modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 11.dp, vertical = 6.dp),
                                                         verticalAlignment = Alignment.CenterVertically,
                                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                                     ) {
@@ -349,7 +339,7 @@ fun HomeScreen(
 
                                             IconButton(
                                                 onClick = { viewModel.refreshHomeSimilarTracks(forceRefresh = true) },
-                                                modifier = Modifier.size(34.dp)
+                                                modifier = Modifier.size(48.dp)
                                             ) {
                                                 if (isHomeSimilarLoading) {
                                                     CircularProgressIndicator(
@@ -375,41 +365,43 @@ fun HomeScreen(
                                         val similarColumns = remember(homeSimilarTracks) {
                                             homeSimilarTracks.distinctBy { it.id }.take(15).chunked(3)
                                         }
-                                        val columnWidth = (LocalConfiguration.current.screenWidthDp.dp - 52.dp).coerceIn(272.dp, 360.dp)
-                                        LazyRow(
-                                            state = similarRowState,
-                                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                                        ) {
-                                            items(
-                                                items = similarColumns,
-                                                key = { col -> "sim_col_${col.first().id}" },
-                                                contentType = { "similar_column" }
-                                            ) { columnTracks ->
-                                                Column(
-                                                    modifier = Modifier.width(columnWidth)
-                                                ) {
-                                                    columnTracks.forEachIndexed { idx, track ->
-                                                        val isCurrent = areTrackIdsEqual(currentOrRememberedTrack?.id, track.id)
-                                                        val isPlaying = isCurrent && isPlaybackPlaying
-                                                        ContextSimilarTrackRow(
-                                                            track = track,
-                                                            isCurrentTrack = isCurrent,
-                                                            isPlaying = isPlaying,
-                                                            isFavorite = track.id in favoriteTrackIds,
-                                                            showDivider = idx < columnTracks.lastIndex,
-                                                            onPlay = {
-                                                                handleTrackPlayPause(track) {
-                                                                    playOnlineSafely {
-                                                                        val playIdx = homeSimilarTracks.indexOf(track).coerceAtLeast(0)
-                                                                        viewModel.playQueue(homeSimilarTracks, playIdx)
-                                                                        onOpenNowPlaying()
+                                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                            val columnWidth = homeShelfLayout(maxWidth.value, LocalDensity.current.fontScale).similarColumnWidthDp.dp
+                                            LazyRow(
+                                                state = similarRowState,
+                                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                            ) {
+                                                items(
+                                                    items = similarColumns,
+                                                    key = { col -> "sim_col_${col.first().id}" },
+                                                    contentType = { "similar_column" }
+                                                ) { columnTracks ->
+                                                    Column(
+                                                        modifier = Modifier.width(columnWidth)
+                                                    ) {
+                                                        columnTracks.forEachIndexed { idx, track ->
+                                                            val isCurrent = areTrackIdsEqual(currentOrRememberedTrack?.id, track.id)
+                                                            val isPlaying = isCurrent && isPlaybackPlaying
+                                                            ContextSimilarTrackRow(
+                                                                track = track,
+                                                                isCurrentTrack = isCurrent,
+                                                                isPlaying = isPlaying,
+                                                                isFavorite = track.id in favoriteTrackIds,
+                                                                showDivider = idx < columnTracks.lastIndex,
+                                                                onPlay = {
+                                                                    handleTrackPlayPause(track) {
+                                                                        playOnlineSafely {
+                                                                            val playIdx = homeSimilarTracks.indexOf(track).coerceAtLeast(0)
+                                                                            viewModel.playQueue(homeSimilarTracks, playIdx)
+                                                                            onOpenNowPlaying()
+                                                                        }
                                                                     }
-                                                                }
-                                                            },
-                                                            onToggleFavorite = { viewModel.toggleLocalFavorite(track) },
-                                                            onDownload = { viewModel.downloadTrackToDevice(track) },
-                                                            isDownloaded = downloadedTrackIds.any { areTrackIdsEqual(it, track.id) }
-                                                        )
+                                                                },
+                                                                onToggleFavorite = { viewModel.toggleLocalFavorite(track) },
+                                                                onDownload = { viewModel.downloadTrackToDevice(track) },
+                                                                isDownloaded = downloadedTrackIds.any { areTrackIdsEqual(it, track.id) }
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -428,6 +420,7 @@ fun HomeScreen(
                                     ) {
                                         Text(
                                             text = stringResource(R.string.header_history),
+                                            modifier = Modifier.weight(1f),
                                             letterSpacing = (-0.4).sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 20.sp,
@@ -471,193 +464,26 @@ fun HomeScreen(
                                 }
                             }
 
-                            item(key = "home_curated_playlists_section") {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.header_curated_playlists),
-                                            letterSpacing = (-0.4).sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 20.sp,
-                                            color = DarkRefTheme.TextPrimary
-                                        )
-                                        TextButton(
-                                            onClick = { onOpenExternalPlaylists() },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(
-                                                text = "Усі YouTube",
-                                                color = DarkRefTheme.AccentAmber,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
+                            // The two discovery intents share one section and independent horizontal state.
+                            item(key = "home_discovery_section") {
+                                HomeDiscoverySection(
+                                    playlists = curatedPlaylists,
+                                    genres = viewModel.musicGenres,
+                                    mode = discoveryMode,
+                                    onModeChange = onDiscoveryModeChange,
+                                    playlistRowState = playlistRowState,
+                                    genreRowState = genreRowState,
+                                    onOpenExternalPlaylists = onOpenExternalPlaylists,
+                                    onOpenPlaylist = { curated ->
+                                        viewModel.openCuratedPlaylistDetails(curated)
+                                        onOpenExternalPlaylists()
+                                    },
+                                    onPlayPlaylist = { viewModel.playCuratedPlaylist(it) },
+                                    onOpenGenre = { genre ->
+                                        viewModel.openGenrePlaylistDetails(genre)
+                                        onOpenExternalPlaylists()
                                     }
-
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        contentPadding = PaddingValues(vertical = 2.dp)
-                                    ) {
-                                        items(items = curatedPlaylists, key = { "cur_${it.id}" }) { curated ->
-                                            val fallbackColors = curated.gradientColors.map { Color(it) }
-                                                .ifEmpty { listOf(DarkRefTheme.SurfaceCardElevated, DarkRefTheme.SurfaceCard) }
-                                            Box(
-                                                modifier = Modifier
-                                                    .width(216.dp)
-                                                    .height(148.dp)
-                                                    .clip(RoundedCornerShape(16.dp))
-                                                    .background(Brush.linearGradient(fallbackColors))
-                                                    .border(1.dp, DarkRefTheme.HairlineBorder, RoundedCornerShape(16.dp))
-                                                    .clickable {
-                                                        viewModel.openCuratedPlaylistDetails(curated)
-                                                        onOpenExternalPlaylists()
-                                                    }
-                                            ) {
-                                                if (!curated.coverUrl.isNullOrBlank()) {
-                                                    AsyncImage(
-                                                        model = curated.coverUrl,
-                                                        contentDescription = curated.title,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
-                                                }
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .background(DarkRefTheme.CardOverlayGradient)
-                                                )
-                                                Column(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .padding(14.dp),
-                                                    verticalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .clip(RoundedCornerShape(8.dp))
-                                                                .background(Color(0xB8181411))
-                                                                .border(0.75.dp, Color(0x22F3EFE6), RoundedCornerShape(8.dp))
-                                                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                                                        ) {
-                                                            Text(
-                                                                text = "Добірка",
-                                                                fontSize = 10.sp,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                color = DarkRefTheme.artworkOverlayTint()
-                                                            )
-                                                        }
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(32.dp)
-                                                                .clip(CircleShape)
-                                                                .background(Color(0xFFF3EFE6))
-                                                                .clickable { viewModel.playCuratedPlaylist(curated) },
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Rounded.PlayArrow,
-                                                                contentDescription = null,
-                                                                tint = Color(0xFF111216),
-                                                                modifier = Modifier.size(18.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                        Text(
-                                                            text = curated.title,
-                                                            fontSize = 15.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = Color(0xFFF3EFE6),
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = curated.description,
-                                                            fontSize = 12.sp,
-                                                            color = Color(0xFFD6D0C6),
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            item(key = "home_genres_section") {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = stringResource(R.string.header_genres),
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 14.sp,
-                                        color = DarkRefTheme.TextSecondary
-                                    )
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        items(items = viewModel.musicGenres, key = { "genre_${it.id}" }) { genre ->
-                                            val genreColors = genre.gradientColors.map { Color(it) }
-                                                .ifEmpty { listOf(DarkRefTheme.AccentAmber, DarkRefTheme.AccentPrimary) }
-                                            val genreIcon = when (genre.id) {
-                                                "ua_hits" -> Icons.Rounded.MusicNote
-                                                "pop" -> Icons.Rounded.AutoAwesome
-                                                "rock" -> Icons.Rounded.ElectricBolt
-                                                "hiphop" -> Icons.Rounded.Mic
-                                                "lofi" -> Icons.Rounded.Headphones
-                                                "edm" -> Icons.Rounded.GraphicEq
-                                                "workout" -> Icons.Rounded.FitnessCenter
-                                                "relax" -> Icons.Rounded.Bedtime
-                                                "jazz" -> Icons.Rounded.Piano
-                                                else -> Icons.Rounded.MusicNote
-                                            }
-                                            Row(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(14.dp))
-                                                    .background(DarkRefTheme.SurfaceCard)
-                                                    .border(1.dp, DarkRefTheme.HairlineBorder, RoundedCornerShape(14.dp))
-                                                    .clickable {
-                                                        viewModel.openGenrePlaylistDetails(genre)
-                                                        onOpenExternalPlaylists()
-                                                    }
-                                                    .padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(28.dp)
-                                                        .clip(RoundedCornerShape(9.dp))
-                                                        .background(Brush.linearGradient(genreColors)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        imageVector = genreIcon,
-                                                        contentDescription = null,
-                                                        tint = Color(0xFFFAF7F2),
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                }
-                                                Text(
-                                                    text = genre.name,
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = DarkRefTheme.TextPrimary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                                )
                             }
 
                         }

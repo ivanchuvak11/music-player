@@ -280,7 +280,7 @@ fun LocalPlaylistCard(
                                 ) {
                                     Icon(
                                         imageVector = if (isTrackPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = if (isTrackPlaying) "Pause" else "Play",
+                                        contentDescription = if (isTrackPlaying) "Пауза" else "Відтворити",
                                         tint = if (isTrackPlaying || isTrackCurrent) DarkRefTheme.AccentAmber else DarkRefTheme.TextPrimary,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -296,7 +296,7 @@ fun LocalPlaylistCard(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Remove",
+                                        contentDescription = "Прибрати з плейліста",
                                         tint = DarkRefTheme.AccentPink,
                                         modifier = Modifier.size(16.dp)
                                     )

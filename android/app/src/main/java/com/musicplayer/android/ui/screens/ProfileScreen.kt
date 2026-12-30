@@ -84,6 +84,10 @@ fun ProfileScreen(
     onOpenFavorites: () -> Unit,
     onOpenPlaylists: () -> Unit,
     onOpenOnDeviceLibrary: () -> Unit,
+    hasNotificationPermission: Boolean = true,
+    onRequestNotificationPermission: (() -> Unit)? = null,
+    hasBluetoothPermission: Boolean = true,
+    onRequestBluetoothPermission: (() -> Unit)? = null,
     onCheckForUpdates: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -405,8 +409,8 @@ fun ProfileScreen(
                         if (!appearance.isDefault) {
                             TextButton(
                                 onClick = { AppAppearanceStore.reset(context) },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                modifier = Modifier.height(32.dp)
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.heightIn(min = 34.dp)
                             ) {
                                 Text(
                                     text = "Скинути",
@@ -444,10 +448,12 @@ fun ProfileScreen(
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(36.dp)
+                                    .heightIn(min = 38.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 7.dp),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -671,7 +677,7 @@ fun ProfileScreen(
                         subtitle = eqStatus,
                         trailing = {
                             if (audioEffectsState.isEnabled) {
-                                StatusPill(text = "ON", color = DarkRefTheme.AccentAmber)
+                                StatusPill(text = "УВІМК", color = DarkRefTheme.AccentAmber)
                                 Spacer(modifier = Modifier.width(4.dp))
                             }
                             Icon(
@@ -709,8 +715,8 @@ fun ProfileScreen(
                                         isSleepExpanded = false
                                         Toast.makeText(context, "Таймер сну вимкнено", Toast.LENGTH_SHORT).show()
                                     },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    modifier = Modifier.height(32.dp)
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 34.dp)
                                 ) {
                                     Text(
                                         text = "Стоп",
@@ -765,9 +771,12 @@ fun ProfileScreen(
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(34.dp)
+                                        .heightIn(min = 36.dp)
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
                                         Text(
                                             text = "$mins хв",
                                             fontSize = 12.sp,
@@ -802,8 +811,8 @@ fun ProfileScreen(
                                     1.dp,
                                     if (cacheSizeBytes > 0L) DarkRefTheme.HairlineBorder else DarkRefTheme.DividerSubtle
                                 ),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                modifier = Modifier.height(32.dp)
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.heightIn(min = 34.dp)
                             ) {
                                 Text(
                                     text = stringResource(R.string.settings_clean_btn),
@@ -845,9 +854,12 @@ fun ProfileScreen(
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(30.dp)
+                                    .heightIn(min = 34.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 5.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Text(
                                         text = "$limitMb МБ",
                                         fontSize = 11.5.sp,
@@ -865,6 +877,56 @@ fun ProfileScreen(
                             fontSize = 11.sp,
                             color = DarkRefTheme.TextMuted,
                             modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
+                        )
+                    }
+
+                    if (!hasNotificationPermission && onRequestNotificationPermission != null) {
+                        MinimalRowDivider()
+                        MinimalMenuRow(
+                            icon = Icons.Rounded.NotificationsNone,
+                            iconTint = DarkRefTheme.AccentAmber,
+                            title = stringResource(R.string.permission_notification_title),
+                            subtitle = "Керування музикою зі шторки та екрана блокування",
+                            trailing = {
+                                TextButton(
+                                    onClick = onRequestNotificationPermission,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 34.dp)
+                                ) {
+                                    Text(
+                                        text = "Дозволити",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = DarkRefTheme.AccentAmber
+                                    )
+                                }
+                            },
+                            onClick = onRequestNotificationPermission
+                        )
+                    }
+
+                    if (!hasBluetoothPermission && onRequestBluetoothPermission != null) {
+                        MinimalRowDivider()
+                        MinimalMenuRow(
+                            icon = Icons.Rounded.BluetoothAudio,
+                            iconTint = DarkRefTheme.AccentAmber,
+                            title = stringResource(R.string.permission_bluetooth_title),
+                            subtitle = "Кнопки на навушниках та в автомобілі",
+                            trailing = {
+                                TextButton(
+                                    onClick = onRequestBluetoothPermission,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 34.dp)
+                                ) {
+                                    Text(
+                                        text = "Дозволити",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = DarkRefTheme.AccentAmber
+                                    )
+                                }
+                            },
+                            onClick = onRequestBluetoothPermission
                         )
                     }
                 }
