@@ -190,7 +190,7 @@
     <string name="search_history_title">Історія пошуку</string>
     <string name="search_history_clear">Очистити</string>
     <string name="search_history_remove">Видалити</string>
-    <string name="home_featured_title">Популярне зараз</string>
+    <string name="home_featured_title">Добірка для слухання</string>
     <string name="home_play_all">Грати всі</string>
     <string name="home_discover_music">Відкрий музику</string>
     <string name="home_discovery_playlists">Готові плейлисти</string>
@@ -204,4 +204,25 @@
     <string name="home_play_playlist">Грати плейлист «%1$s»</string>
     <string name="home_open_genre">Відкрити жанр «%1$s»</string>
 
+
+    <string name="chart_heading">Чарти</string>
+    <string name="chart_region">Регіон: %1$s</string>
+    <string name="chart_world">Увесь світ</string>
+    <string name="chart_refresh">Оновити</string>
+    <string name="chart_popular">Популярне</string>
+    <string name="chart_viral">Вірусне</string>
+    <string name="chart_loading">Завантажуємо чарт…</string>
+    <string name="chart_unavailable">Чарт цього регіону поки недоступний.</string>
+    <string name="chart_offline">Немає збереженого чарта. Потрібен інтернет.</string>
+    <string name="chart_source">Джерело: %1$s</string>
+    <string name="chart_updated_at">Оновлено: %1$s</string>
+    <string name="chart_stale">Останній доступний рейтинг, може бути застарілим.</string>
+    <string name="chart_show_less">Згорнути</string>
+    <string name="chart_show_all">Показати всі (%1$d)</string>
+    <string name="chart_open_source">Відкрити трек у джерелі</string>
+    <string name="chart_open_failed">Не вдалося відкрити джерело.</string>
+    <string name="chart_choose_region">Оберіть регіон</string>
+    <string name="chart_find_region">Знайти країну або код</string>
+    <string name="chart_no_region">Нічого не знайдено</string>
+    <string name="chart_close">Закрити</string>
 </resources>

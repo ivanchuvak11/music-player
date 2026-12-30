@@ -73,7 +73,7 @@ fn matches_digest(bytes: &[u8], expected: &str) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn shell_open(target: &std::ffi::OsStr) -> Result<(), String> {
+pub(crate) fn shell_open(target: &std::ffi::OsStr) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;

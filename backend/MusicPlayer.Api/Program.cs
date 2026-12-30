@@ -9,6 +9,7 @@ using Microsoft.IdentityModel.Tokens;
 using MusicPlayer.Api.Data;
 using MusicPlayer.Api.Infrastructure;
 using MusicPlayer.Api.Services;
+using MusicPlayer.Api.Services.Charts;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -256,6 +257,26 @@ builder.Services.AddRateLimiter(options =>
                 AutoReplenishment = true
             }));
 });
+
+
+builder.Services.Configure<ChartsOptions>(builder.Configuration.GetSection("Charts"));
+builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
+builder.Services.AddHttpClient(LicensedChartFeed.HttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(12);
+}).RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(() =>
+{
+    var handler = UrlSafetyValidator.CreateSafeSocketsHttpHandler();
+    handler.AllowAutoRedirect = false;
+    handler.UseProxy = false;
+    handler.MaxResponseHeadersLength = 32;
+    return handler;
+});
+builder.Services.AddSingleton<LicensedChartFeed>();
+builder.Services.AddSingleton<LastFmChartFeed>();
+builder.Services.AddSingleton<IChartFeed, ConfiguredChartFeed>();
+builder.Services.AddSingleton<ChartService>();
+builder.Services.AddHostedService<ChartRefreshWorker>();
 
 builder.Services.AddScoped<JwtService>();
 builder.Services.AddScoped<CacheService>();

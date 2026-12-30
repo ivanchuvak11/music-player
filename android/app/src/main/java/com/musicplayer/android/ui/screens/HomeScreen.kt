@@ -173,6 +173,7 @@ fun HomeScreen(
     handleTrackPlayPause: (AudioTrack, () -> Unit) -> Unit,
     playOnlineSafely: (() -> Unit) -> Unit
 ) {
+                        val chartState = rememberHomeChartState(viewModel.getBaseUrl(), isOnline)
                         val featuredTracks = remember(trendingOnlineTracks, localTracks) {
                             homeFeaturedTracks(trendingOnlineTracks, localTracks)
                         }
@@ -190,6 +191,10 @@ fun HomeScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             contentPadding = listContentPadding
                         ) {
+                            item(key = "home_regional_chart") {
+                                HomeChartSection(state = chartState, isOnline = isOnline)
+                            }
+
                             // Compact featured shelf. A single playable queue drives both actions.
                             if (featuredTracks.isNotEmpty()) {
                                 item(key = "home_featured_header") {

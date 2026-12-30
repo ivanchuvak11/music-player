@@ -31,8 +31,37 @@ const similar = Array.from({ length: 12 }, (_, i) => ({ ...raw('s' + i, 'Related
 const calls = { play: [], queue: [], toggle: 0, recent: 0, refresh: 0, requests: [] };
 let holdFirstCollection = false;
 const delayedResponses = [];
+const chartCalls = [];
+const openedChartLinks = [];
+const lateCharts = [];
+let chartFailure = '';
+let holdPoland = false;
+window.localStorage.setItem('mp_pc_chart_region_v1','UA');
+window.localStorage.setItem('mp_pc_chart_kind_v1','popular');
+window.open = (url, target, features) => { openedChartLinks.push({ url,target,features }); return null; };
+function chartFixture(region, kind) {
+  const viral = kind === 'viral';
+  const ua = region === 'UA';
+  const items = viral
+    ? Array.from({length:10},(_,i)=>({rank:i+1,title:'Synthetic trend '+(i+1),artist:'Synthetic artist',source:'Fixture TikTok',url:'https://www.tiktok.com/music/fictitious-trend-'+(10000+i),artworkUrl:'https://example.invalid/art'}))
+    : [
+      {rank:1,title:ua?'North Star':region+' Fixture track A',artist:'Fixture Artist A',source:'Synthetic Provider',url:'https://www.youtube.com/watch?v=fixture0001',artworkUrl:'https://example.invalid/art'},
+      {rank:3,title:ua?'City Lights':region+' Fixture track B',artist:'Fixture Artist B',source:'Restricted metadata link',url:'https://unknown.invalid/fixture'},
+    ];
+  return { region,kind,status:'ready',snapshotId:'fixture-'+region.toLowerCase()+'-'+kind+'-001',
+    updatedAt:new Date(Date.now()-60_000).toISOString(),source:viral?'Fixture TikTok trend feed':'Fixture chart feed',items };
+}
 window.fetch = async url => {
   const parsed = new URL(String(url));
+  if (parsed.pathname === '/api/charts') {
+    const region = parsed.searchParams.get('region'), kind = parsed.searchParams.get('kind');
+    chartCalls.push({ region,kind });
+    if (region === 'PL' && holdPoland) await new Promise(resolve => lateCharts.push(resolve));
+    if (chartFailure === 'offline') throw Error('fixture offline');
+    if (chartFailure === 'old-server') return new Response('{}',{status:404});
+    if (chartFailure === 'unavailable') return Response.json({region,kind,status:'unavailable',snapshotId:null,updatedAt:null,source:null,items:[]});
+    return Response.json(chartFixture(region,kind));
+  }
   if (!['/api/youtube/search','/api/soundcloud/search'].includes(parsed.pathname)) throw Error('Unexpected request');
   calls.requests.push(parsed.pathname);
   const provider = parsed.pathname.includes('/youtube/') ? 'yt' : 'sc';
@@ -86,6 +115,69 @@ async function run() {
   window.IS_REACT_ACT_ENVIRONMENT = true;
   const root = createRoot(document.getElementById('root'));
   await act(async () => { root.render(<main className="app-main"><HomeView /></main>); });
+  await wait(() => all('.home-chart-card').length === 2);
+  const charts = find('.home-charts');
+  const region = find('#home-charts-region');
+  check(region.value === 'UA', 'explicit default chart country');
+  check(find('.home-chart-grid').dataset.snapshotId === 'fixture-ua-popular-001', 'exact shared chart snapshot');
+  check(all('.home-chart-card').map(el=>el.value).join(',') === '1,3', 'server rank gaps preserved');
+  check(all('.home-chart-card .card-title').map(el=>el.textContent).join('|') === 'North Star|City Lights', 'server rank order preserved');
+  check(find('.home-charts-status').textContent.includes('Fixture chart feed'), 'chart data source shown');
+  check(find('.home-charts-status').textContent.includes('Дані станом на'), 'source refresh timestamp shown');
+  check(all('.home-chart-card img').length === 0, 'chart does not fetch images');
+  check(all('.home-chart-link').length === 1, 'unknown source link is metadata only');
+  checkGrid('.home-chart-grid',2,100);
+  check(all('.home-chart-card').every(el=>find('.home-chart-meta',el).getBoundingClientRect().width>=50),'chart metadata visible');
+  check(chartCalls.length === 1, 'one initial chart request');
+  if (window.__HOME_FULL) {
+    const before = calls.play.length + calls.queue.length;
+    const link = find('.home-chart-link');
+    link.focus();
+    check(document.activeElement === link, 'chart external link is keyboard focusable');
+    await click(link);
+    check(openedChartLinks.length === 1 && openedChartLinks[0].url === 'https://www.youtube.com/watch?v=fixture0001'
+      && openedChartLinks[0].target === '_blank' && openedChartLinks[0].features.includes('noopener'), 'explicit safe external link');
+    check(calls.play.length + calls.queue.length === before, 'chart link does not change queue or playback');
+    await act(async () => { for(let i=0;i<5;i++) window.dispatchEvent(new Event('focus')); await sleep(20); });
+    check(chartCalls.length === 1, 'focus events throttled');
+    const select = async code => {
+      await act(async () => { region.value = code; region.dispatchEvent(new Event('change',{bubbles:true})); await sleep(10); });
+    };
+    holdPoland = true;
+    await select('PL');
+    await wait(() => lateCharts.length > 0);
+    check(all('.home-chart-card').length === 0 && region.value === 'PL','changing region immediately hides old chart');
+    await select('GLOBAL');
+    await wait(() => find('.home-chart-grid')?.dataset.snapshotId === 'fixture-global-popular-001');
+    check(all('.home-chart-card .card-title').every(el=>el.textContent.startsWith('GLOBAL')),'global chart does not fallback to local');
+    await act(async()=>{ holdPoland=false;lateCharts.splice(0).forEach(resolve=>resolve());await sleep(20); });
+    check(find('.home-chart-grid').dataset.snapshotId === 'fixture-global-popular-001','late region response cannot replace global chart');
+    chartFailure='offline';
+    await click(find('.home-charts-refresh'));
+    await wait(() => find('.home-charts-status').textContent.includes('Не вдалося оновити'));
+    check(find('.home-chart-grid').dataset.snapshotId === 'fixture-global-popular-001','network failure preserves same-chart cached snapshot');
+    check(find('.home-charts-status').textContent.includes('Збережений рейтинг'),'cached snapshot labelled stale');
+    chartFailure='old-server';
+    await click(find('.home-charts-refresh'));
+    await wait(()=>find('.home-chart-empty')?.textContent.includes('Сервер ще не підтримує'));
+    check(!find('.home-chart-grid'),'old backend never shows search results as chart');
+    chartFailure='';
+    await click(all('.home-charts-tabs button')[1]);
+    await wait(()=>find('.home-chart-grid')?.dataset.snapshotId === 'fixture-global-viral-001');
+    check(all('.home-chart-card').length===8,'viral compact card count');
+    check(find('.home-charts-status').textContent.includes('Fixture TikTok trend feed'),'viral source shown, no false TikTok claim');
+    check(all('.home-charts-tabs button')[1].getAttribute('aria-pressed')==='true','viral mode accessible');
+    await click(find('.home-charts-more'));
+    check(all('.home-chart-card').length===10&&all('.home-chart-card').map(el=>el.value).join(',')==='1,2,3,4,5,6,7,8,9,10','see all preserves full rank order');
+    await click(find('.home-charts-more'));
+    check(all('.home-chart-card').length===8,'compact chart can be restored');
+    check(window.localStorage.getItem('mp_pc_chart_region_v1')==='GLOBAL'&&window.localStorage.getItem('mp_pc_chart_kind_v1')==='viral','manual country and mode saved');
+    chartFailure='unavailable';
+    await click(find('.home-charts-refresh'));
+    await wait(()=>find('.home-chart-empty')?.textContent.includes('Поки немає доступного рейтингу'));
+    check(!find('.home-chart-grid'),'explicit unavailable clears last-known-good instead of inventing content');
+    chartFailure='';
+  }
   const home = find('.home-page');
   const main = find('.app-main');
   check(main.scrollWidth <= main.clientWidth + 1, 'no horizontal viewport scrolling');
@@ -103,7 +195,7 @@ async function run() {
     const open = find('.home-curated-main',el).getBoundingClientRect(), play = find('.curated-play-btn',el).getBoundingClientRect();
     return separated(open,play) && inside(open,el.getBoundingClientRect()) && inside(play,el.getBoundingClientRect());
   }), 'curated play and browse actions separated');
-  check(calls.requests.length === 0, 'no request at mount');
+  check(calls.requests.length === 0, 'no collection search at mount');
   const modes = all('.home-discovery-switch button');
   await click(modes[1]);
   check(modes[1].getAttribute('aria-pressed') === 'true' && modes[0].getAttribute('aria-pressed') === 'false', 'genre mode selected');
@@ -124,7 +216,7 @@ async function run() {
     check(menu.getAttribute('aria-expanded') === 'true' && calls.play.length === 1, 'track menu does not start playback');
     await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true })); });
     check(menu.getAttribute('aria-expanded') === 'false', 'track menu escape closes');
-    await click(buttonText(find('section[aria-labelledby="home-popular-title"]'), 'Слухати все'));
+    await click(buttonText(find('section[aria-labelledby="home-recommendations-title"]'), 'Слухати все'));
     check(calls.queue.length === 1 && calls.queue[0].uids.length === 8, 'play all still available');
     const curated = all('.curated-card-rich');
     await click(find('.curated-play-btn',curated[3]));
@@ -178,6 +270,7 @@ async function run() {
   await act(async () => { root.render(<main className="app-main"><HomeView /></main>); });
   check(!!find('.genre-grid') && !find('.curated-grid') && all('.home-discovery-switch button')[1].getAttribute('aria-pressed') === 'true', 'discovery choice survives route remount');
   check(calls.requests.length === beforeRemount, 'reopening Home does not fetch a collection');
+  check(find('#home-charts-region').value === (window.__HOME_FULL ? 'GLOBAL' : 'UA') && all('.home-charts-tabs button')[window.__HOME_FULL ? 1 : 0].getAttribute('aria-pressed') === 'true', 'chart region and mode persist after navigation');
 
   // Loading tiles occupy exactly the same footprint, avoiding huge layout shifts.
   window.__homePlayer.featuredTracks = [];

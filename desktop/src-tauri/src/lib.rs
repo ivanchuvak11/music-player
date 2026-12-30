@@ -1,5 +1,6 @@
 mod stream_proxy;
 mod desktop_update;
+mod chart_links;
 
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
@@ -592,6 +593,7 @@ pub fn run() {
             set_island_state,
             desktop_update::install_desktop_update,
             desktop_update::open_desktop_releases,
+            chart_links::open_chart_link,
             reset_island_position
         ])
         .run(tauri::generate_context!())

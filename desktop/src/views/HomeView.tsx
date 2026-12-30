@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { AppIcon, IconChevronDown, IconChevronUp, IconClose, IconPause, IconPlay, IconRefresh, IconShuffle, type AppIconId } from '../components/AppIcons';
+import { HomeCharts } from '../components/HomeCharts';
 import { CoverImage } from '../components/CoverImage';
 import { TrackActionsMenu } from '../components/TrackActionsMenu';
 import { TrackRow } from '../components/TrackRow';
@@ -196,12 +197,14 @@ export const HomeView: React.FC = () => {
         </div>
       </section>
 
-      <section aria-labelledby="home-popular-title">
+      <HomeCharts />
+
+      <section aria-labelledby="home-recommendations-title">
         <div className="section-hdr">
-          <h2 id="home-popular-title">Популярне зараз</h2>
+          <h2 id="home-recommendations-title">Рекомендації</h2>
           <button
             style={{ fontSize: 13, fontWeight: 700, color: 'var(--accent)' }}
-            onClick={() => void playQueueList(featuredTracks, 'Популярне зараз')}
+            onClick={() => void playQueueList(featuredTracks, 'Рекомендації')}
             disabled={!featuredTracks.length}
           >
             ▶ Слухати все ({featuredTracks.length})
