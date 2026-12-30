@@ -11,7 +11,6 @@ import {
   getPopularRadio,
   getUserPlaylists,
   login as apiLogin,
-  mapRadioStationToTrack,
   register as apiRegister,
   removeFavoriteRadio,
   removeFavoriteTrack,
@@ -52,12 +51,11 @@ import type {
 } from '../types/music';
 import { matchesBind, prettyBind } from '../utils/format';
 import {
-  buildTitleKey,
   buildTrackSignature,
   fetchSimilarAndAutoplayTracks,
-  isQualitySong,
 } from '../utils/musicDiscovery';
 import { filterAutoplayTracksAgainstExisting } from '../utils/playbackQueue';
+import { fetchSimilarHomeRecommendations, homeFeedQueryPlan, selectHomeRecommendationSongs } from '../utils/homeRecommendations';
 
 export const EQ_PRESETS: Record<string, number[]> = {
   Flat: [0, 0, 0, 0, 0],
@@ -73,15 +71,6 @@ export const DEFAULT_TOGGLE_ISLAND_BIND = 'Alt+Q';
 const STORAGE_KEY = 'mp_pc_app_state_v1';
 const POS_STORAGE_KEY = 'mp_pc_playback_pos_v1';
 const MAX_SIMILAR_CACHE = 60;
-
-const HOME_FEED_PAIRS: Array<{ sc: string; yt: string }> = [
-  { sc: 'ukrainian pop hits', yt: 'українські хіти 2025 official' },
-  { sc: 'ukrainian rock indie', yt: 'Океан Ельзи Бумбокс Антитіла official' },
-  { sc: 'phonk drift', yt: 'phonk drift Kordhell DVRST' },
-  { sc: 'pop hits 2025', yt: 'pop hits official music video' },
-  { sc: 'chill lofi beats', yt: 'lofi hip hop chill beat track' },
-  { sc: 'synthwave retrowave', yt: 'synthwave retrowave night drive track' },
-];
 
 const LOCAL_AUDIO_EXT_RE = /\.(mp3|flac|wav|ogg|opus|m4a|aac|webm|weba|wma)$/i;
 
@@ -430,6 +419,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const fadeStartedRef = useRef(false);
   const similarCacheRef = useRef(new Map<string, UnifiedTrack[]>());
   const homeFeedIdxRef = useRef(0);
+  const homeFeedRequestRef = useRef(0);
   const playedUidsRef = useRef<string[]>([]);
   const playedSignaturesRef = useRef<string[]>([]);
   const playedTracksRef = useRef<UnifiedTrack[]>([]);
@@ -1062,155 +1052,106 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [autoplayEnabled, repeatMode, currentTrack?.uid, queue.length, extendQueueWithAutoplay]);
 
-  // Refresh "Similar by context" when current track changes (multi-query + vibe fallback)
+  // Home similarity is deliberately separate from autoplay candidate selection:
+  // never query the exact seed title or mix stations/generic feed rows into this list.
+  const [similarRefreshEpoch, setSimilarRefreshEpoch] = useState(0);
   useEffect(() => {
-    if (!currentTrack || currentTrack.source === 'radio' || currentTrack.source === 'local') return;
-    const cacheKey = currentTrack.uid;
+    const seed = currentTrack;
+    if (!seed || seed.source === 'radio' || seed.source === 'local') {
+      setSimilarTracks([]);
+      return;
+    }
+    const cacheKey = seed.uid;
     const cached = similarCacheRef.current.get(cacheKey);
     if (cached) {
       setSimilarTracks(cached);
       return;
     }
-    let cancelled = false;
+
+    setSimilarTracks([]);
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const similar = await fetchSimilarAndAutoplayTracks(
-          currentTrack,
-          new Set([currentTrack.uid]),
-          new Set(),
-          20,
-        );
-        if (cancelled) return;
-        const combined = [...similar, ...radioStations.slice(0, 3).map(mapRadioStationToTrack)];
-        const seen = new Set<string>([currentTrack.uid]);
-        const deduped = combined.filter((t) => {
-          if (seen.has(t.uid)) return false;
-          seen.add(t.uid);
-          return true;
-        });
-        if (deduped.length >= 2) {
+        const recommendations = await fetchSimilarHomeRecommendations(seed, controller.signal);
+        if (controller.signal.aborted || currentTrackRef.current?.uid !== seed.uid) return;
+        // A small valid result is better than a large list of compilations/reuploads.
+        if (recommendations.length > 0) {
           if (similarCacheRef.current.size >= MAX_SIMILAR_CACHE) {
             const oldest = similarCacheRef.current.keys().next().value;
             if (oldest !== undefined) similarCacheRef.current.delete(oldest);
           }
-          similarCacheRef.current.set(cacheKey, deduped);
-          setSimilarTracks(deduped);
+          similarCacheRef.current.set(cacheKey, recommendations);
         }
+        setSimilarTracks(recommendations);
       } catch {
-        // ignore transient network errors
+        // Keep an empty list on failure instead of displaying a different seed's results.
       }
     }, 550);
     return () => {
-      cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [currentTrack?.uid, radioStations.length]);
+  }, [currentTrack?.uid, similarRefreshEpoch]);
 
-  // Initial feed from live backend (rotates queries & incorporates user taste on manual refresh)
+
+  // Home feed: two independent song-oriented query pairs. Taste is drawn only
+  // from the already available favorites/history; no new tracking or telemetry.
   const likedTracksRef = useRef(likedTracks);
   likedTracksRef.current = likedTracks;
   const recentTracksRef = useRef(recentTracks);
   recentTracksRef.current = recentTracks;
 
   const refreshHomeFeed = useCallback(async (rotate = false) => {
+    const request = ++homeFeedRequestRef.current;
     setFeedLoading(true);
+    if (rotate && currentTrackRef.current) {
+      similarCacheRef.current.delete(currentTrackRef.current.uid);
+      setSimilarRefreshEpoch(epoch => epoch + 1);
+    }
     try {
       const healthy = await checkHealth();
+      if (request !== homeFeedRequestRef.current) return;
       setServerHealthy(healthy);
 
-      const pairA = rotate
-        ? HOME_FEED_PAIRS[(homeFeedIdxRef.current + 1) % HOME_FEED_PAIRS.length]
-        : HOME_FEED_PAIRS[0];
-      const pairB = rotate
-        ? HOME_FEED_PAIRS[(homeFeedIdxRef.current + 2) % HOME_FEED_PAIRS.length]
-        : HOME_FEED_PAIRS[2];
-
-      if (rotate) {
-        homeFeedIdxRef.current = (homeFeedIdxRef.current + 2) % HOME_FEED_PAIRS.length;
-      }
-
-      const seedArtist = rotate
-        ? (likedTracksRef.current[0]?.artist || recentTracksRef.current[0]?.artist || '')
-            .replace(/\s*-\s*Topic$/i, '')
-            .replace(/official/gi, '')
-            .trim()
-        : '';
-
-      const scQueryA = seedArtist && homeFeedIdxRef.current % 4 === 2 ? seedArtist : pairA.sc;
-      const ytQueryA = seedArtist && homeFeedIdxRef.current % 4 === 2 ? `${seedArtist} official` : pairA.yt;
-
-      const [scResA, ytResA, scResB, ytResB, rdRes] = await Promise.allSettled([
-        searchSoundCloud(scQueryA, 18),
-        searchYouTube(ytQueryA, 18),
-        searchSoundCloud(pairB.sc, 14),
+      const plan = homeFeedQueryPlan(
+        homeFeedIdxRef.current,
+        rotate,
+        likedTracksRef.current,
+        recentTracksRef.current,
+      );
+      homeFeedIdxRef.current = plan.nextIndex;
+      const [pairA, pairB] = plan.pairs;
+      const [ytResA, scResA, ytResB, scResB, rdRes] = await Promise.allSettled([
+        searchYouTube(pairA.yt, 18),
+        searchSoundCloud(pairA.sc, 18),
         searchYouTube(pairB.yt, 14),
+        searchSoundCloud(pairB.sc, 14),
         getPopularRadio(20),
       ]);
+      if (request !== homeFeedRequestRef.current) return;
 
-      const scRaw = [
-        ...(scResA.status === 'fulfilled' ? scResA.value : []),
-        ...(scResB.status === 'fulfilled' ? scResB.value : []),
-      ];
-      const ytRaw = [
-        ...(ytResA.status === 'fulfilled' ? ytResA.value : []),
-        ...(ytResB.status === 'fulfilled' ? ytResB.value : []),
-      ];
+      const pools = [ytResA, scResA, ytResB, scResB].map(res => res.status === 'fulfilled' ? res.value : []);
+      const mixedFeatured = selectHomeRecommendationSongs(pools, { limit: 20 });
       const stations = rdRes.status === 'fulfilled' ? rdRes.value : [];
 
-      const scClean = scRaw.filter((t) => isQualitySong(t));
-      const ytClean = ytRaw.filter((t) => isQualitySong(t));
-      const scTracks = scClean.length >= 4 ? scClean : scRaw;
-      const ytTracks = ytClean.length >= 4 ? ytClean : ytRaw;
-
-      const seenUids = new Set<string>();
-      const seenTitles = new Set<string>();
-      const addUnique = (target: UnifiedTrack[], track: UnifiedTrack) => {
-        if (seenUids.has(track.uid)) return false;
-        const tk = buildTitleKey(track.title);
-        if (tk && seenTitles.has(tk)) return false;
-        seenUids.add(track.uid);
-        if (tk) seenTitles.add(tk);
-        target.push(track);
-        return true;
-      };
-
-      const mixedFeatured: UnifiedTrack[] = [];
-      const maxLen = Math.max(ytTracks.length, scTracks.length);
-      for (let i = 0; i < maxLen && mixedFeatured.length < 20; i++) {
-        if (ytTracks[i]) addUnique(mixedFeatured, ytTracks[i]);
-        if (mixedFeatured.length < 20 && scTracks[i]) addUnique(mixedFeatured, scTracks[i]);
-      }
-      if (!mixedFeatured.length && stations.length) {
-        mixedFeatured.push(...stations.slice(0, 6).map(mapRadioStationToTrack));
-      }
-
-      const similarCandidates: UnifiedTrack[] = [
-        ...scTracks.slice(4, 16),
-        ...ytTracks.slice(4, 16),
-        ...mixedFeatured.slice(8, 20),
-        ...stations.slice(0, 3).map(mapRadioStationToTrack),
-      ];
-      const seenSimilar = new Set<string>();
-      const dedupedSimilar = similarCandidates.filter((t) => {
-        if (seenSimilar.has(t.uid)) return false;
-        seenSimilar.add(t.uid);
-        return true;
-      }).slice(0, 20);
-
-      setFeaturedTracks(mixedFeatured.slice(0, 20));
-      setSimilarTracks((prev) =>
-        rotate && dedupedSimilar.length ? dedupedSimilar : prev.length ? prev : dedupedSimilar,
-      );
+      setFeaturedTracks(mixedFeatured);
+      // The radio browser retains its own stations; they are not song fallbacks.
       setRadioStations(stations);
+
+      // Existing playback is untouched. Initial queue/default selection only
+      // uses actual songs that passed home recommendation validation.
       setQueue((prev) => (prev.length ? prev : mixedFeatured.slice(0, 16)));
       setCurrentTrack((prev) => prev || mixedFeatured[0] || null);
     } catch {
-      setServerHealthy(false);
-      showToast('Не вдалося підключитися до сервера.');
+      if (request === homeFeedRequestRef.current) {
+        setServerHealthy(false);
+        showToast('Не вдалося підключитися до сервера.');
+      }
     } finally {
-      setFeedLoading(false);
+      if (request === homeFeedRequestRef.current) setFeedLoading(false);
     }
   }, [showToast]);
+
 
   useEffect(() => {
     void refreshHomeFeed();

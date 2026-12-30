@@ -41,7 +41,7 @@ export const CURATED_PLAYLISTS: CuratedPlaylistDef[] = [
     iconId: 'ua_trident',
     gradient: ['#1E5AA8', '#D4A82A'],
     queries: [
-      'українські хіти 2025 official',
+      'українська поп пісня official audio',
       'Yaktak Klavdia Petrivna Parfeniuk Дорофєєва',
       'Артем Пивоваров Kalush Skofka пісня',
     ],
@@ -206,7 +206,7 @@ export const MUSIC_GENRES: MusicGenreDef[] = [
     gradient: ['#134A8E', '#C99E20'],
     queries: [
       'українські пісні official',
-      'українські хіти 2025',
+      'українська популярна пісня',
       'Океан Ельзи Пивоваров Yaktak',
     ],
     matchTokens: [
@@ -245,7 +245,7 @@ export const MUSIC_GENRES: MusicGenreDef[] = [
     iconId: 'pop_spark',
     gradient: ['#712382', '#C9447A'],
     queries: [
-      'pop hits 2025 official music video',
+      'pop single official audio',
       'The Weeknd Dua Lipa Billie Eilish song',
       'global pop chart hits',
     ],
