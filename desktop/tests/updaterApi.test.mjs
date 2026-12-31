@@ -97,7 +97,7 @@ test('available and installed version notes are selected independently; offline 
   assert.equal(fallback.currentNotes.length,4);
   assert.ok(fallback.currentNotes.some(note=>note.includes('після підключення джерел')));
   assert.ok(fallback.currentNotes.some(note=>note.includes('що змінилося')));
-  assert.deepEqual(bundledDesktopNotes('0.1.7'),[]);
+  assert.deepEqual(bundledDesktopNotes('99.99.99'),[]);
   const draft = release('0.1.6',{ draft:true,body:'- Непублічна зміна.' });
   assert.deepEqual(selectDesktopUpdateDetails([next,draft],'0.1.6').currentNotes,bundledDesktopNotes('0.1.6'));
 });
