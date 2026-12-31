@@ -11,6 +11,7 @@ export type RepeatMode = 'off' | 'all' | 'one';
 export interface UnifiedTrack {
   /** Unique client key, e.g. "youtube:Z8Z51no1TD0" */
   uid: string;
+  path?: string;
   source: TrackSource;
   externalId: string;
   title: string;
@@ -61,6 +62,8 @@ export interface AuthSession {
 }
 
 export interface LrcLine {
+  endSec?: number;
+  words?: { text:string; startMs:number; endMs:number }[];
   timeSec: number;
   text: string;
 }

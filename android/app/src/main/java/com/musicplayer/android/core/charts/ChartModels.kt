@@ -26,7 +26,8 @@ internal data class ChartSnapshot(
     val snapshotId: String? = null,
     val updatedAt: String? = null,
     val source: String? = null,
-    val items: List<ChartEntry> = emptyList()
+    val items: List<ChartEntry> = emptyList(),
+    @kotlinx.serialization.Transient val refreshFailed: Boolean = false
 )
 
 internal data class ChartKey(val region: String, val kind: String) {

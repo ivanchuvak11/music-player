@@ -91,7 +91,8 @@ sealed interface LyricsFetchResult {
         val isInstrumental: Boolean = false,
         val candidateDurationSec: Double? = null,
         val isTempoModified: Boolean = false,
-        val alternateCandidates: List<LyricsCandidate> = emptyList()
+        val alternateCandidates: List<LyricsCandidate> = emptyList(),
+        val originalText: String? = null
     ) : LyricsFetchResult
 
     data object NotFound : LyricsFetchResult
@@ -113,7 +114,9 @@ class LyricsService(
     private val neteaseBaseUrl: String = NETEASE_BASE_URL,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val lyricsOvhBaseUrl: String? = DEFAULT_LYRICS_OVH_BASE_URL,
-    private val context: Context? = null
+    private val context: Context? = null,
+    // Legacy adapters are exercised with injected mocks only. Production uses local bindings.
+    private val allowRemote: Boolean = false
 ) {
 
     private val json = Json {
@@ -125,23 +128,38 @@ class LyricsService(
     private val lyricsCacheDir: File?
         get() = cacheRootDir?.let { File(it, "lyrics_cache").apply { mkdirs() } }
 
-    suspend fun fetchLyrics(track: AudioTrack, forceRefresh: Boolean = false): LyricsFetchResult =
+    suspend fun fetchLyrics(track: AudioTrack, forceRefresh: Boolean = false, declaredDurationMs: Long = 0): LyricsFetchResult =
         withContext(Dispatchers.IO) {
             if (track.isLiveStream) {
                 return@withContext LyricsFetchResult.NotFound
             }
 
-            // 1. Sibling local .lrc file always takes highest priority
-            findLocalLrcContent(track.audioUrl)?.let { localLrc ->
-                val lines = LrcParser.parse(localLrc)
-                if (lines.isNotEmpty() || localLrc.isNotBlank()) {
-                    return@withContext LyricsFetchResult.Found(
-                        syncedLines = lines,
-                        plainLyrics = if (lines.isEmpty()) localLrc.trim() else null,
-                        source = LyricsSource.LOCAL_LRC
-                    )
+            // A user binding outranks adjacent files and survives refresh. Never reuse fuzzy provider caches.
+            val custom = customFile(track)
+            writes.lock()
+            val saved = try {
+                val custom = customFile(track)
+                if (custom?.isFile == true) {
+                    val record = custom.readText()
+                    val duration = record.substringBefore('\n').toLongOrNull()
+                        ?: return@withContext LyricsFetchResult.Error("Пошкоджені дані тексту")
+                    if (!LocalLyrics.compatible(duration,track.durationMs)) return@withContext LyricsFetchResult.NotFound
+                    val raw = record.substringAfter('\n')
+                    if (duration == 0L && track.durationMs > 0 && LocalLyrics.parse(track,raw) is LyricsFetchResult.Found)
+                        writeBinding(custom,track.durationMs,raw)
+                    raw
+                } else {
+                    listOf(track,track.copy(durationMs = 0),track.copy(durationMs = declaredDurationMs)).distinct().firstNotNullOfOrNull { candidate ->
+                        cacheRootDir?.let { File(File(it,"local_lyrics"),LocalLyrics.legacyKey(candidate)+".txt") }
+                            ?.takeIf { it.isFile }?.readText()
+                    }
                 }
+            } finally {
+                writes.unlock()
             }
+            if (saved != null) return@withContext parseLocal(track, saved)
+            findLocalLrcContent(track.audioUrl)?.let { return@withContext parseLocal(track, it) }
+            if (!allowRemote) return@withContext LyricsFetchResult.NotFound
 
             val cacheKey = buildCacheKey(track)
 
@@ -347,27 +365,45 @@ class LyricsService(
             }
         }
 
+    private fun parseLocal(track: AudioTrack, raw: String): LyricsFetchResult {
+        val result = LocalLyrics.parse(track,raw)
+        return if (result is LyricsFetchResult.Found) result.copy(originalText = raw) else result
+    }
+
+    private fun customFile(track: AudioTrack) = cacheRootDir?.let {
+        File(File(it,"local_lyrics"),LocalLyrics.key(track)+".txt")
+    }
+
+    private fun writeBinding(file: File, duration: Long, raw: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File.createTempFile("lyrics",".tmp",file.parentFile)
+        try {
+            tmp.writeText(duration.toString()+"\n"+raw)
+            if (file.isFile && file.readText().substringAfter('\n') != raw)
+                Files.copy(file.toPath(),File(file.path+".previous").toPath(),StandardCopyOption.REPLACE_EXISTING)
+            try {
+                Files.move(tmp.toPath(),file.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(),file.toPath(),StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            tmp.delete()
+        }
+    }
+
     suspend fun saveCustomLrc(track: AudioTrack, lrcContent: String): LyricsFetchResult =
         withContext(Dispatchers.IO) {
-            val trimmed = lrcContent.trim()
-            if (trimmed.isEmpty()) return@withContext LyricsFetchResult.NotFound
-
-            val syncedLines = LrcParser.parse(trimmed)
-            val source = if (syncedLines.isNotEmpty()) LyricsSource.LOCAL_LRC else LyricsSource.LRCLIB_PLAIN
-            writeToCache(
-                buildCacheKey(track),
-                CachedLyricsPayload(
-                    syncedLyrics = if (syncedLines.isNotEmpty()) trimmed else null,
-                    plainLyrics = if (syncedLines.isEmpty()) trimmed else null,
-                    instrumental = false,
-                    sourceName = source.name
-                )
-            )
-            LyricsFetchResult.Found(
-                syncedLines = syncedLines,
-                plainLyrics = if (syncedLines.isEmpty()) trimmed else null,
-                source = source
-            )
+            val parsed = parseLocal(track,lrcContent)
+            if (parsed !is LyricsFetchResult.Found) return@withContext parsed
+            val file = customFile(track) ?: return@withContext LyricsFetchResult.NotFound
+            writes.lock()
+            try {
+                coroutineContext.ensureActive()
+                writeBinding(file,track.durationMs.coerceAtLeast(0),lrcContent)
+            } finally {
+                writes.unlock()
+            }
+            parsed
         }
 
     internal fun findLocalLrcContent(audioUrl: String): String? {
@@ -403,7 +439,7 @@ class LyricsService(
             File(parent, "$baseName.lrc"),
             File(parent, "$baseName.LRC")
         )
-        return candidates.firstOrNull { it.isFile && it.canRead() }
+        return candidates.distinctBy { it.canonicalPath }.singleOrNull { it.isFile && it.canRead() && it.length() <= 262144 }
             ?.readText(Charsets.UTF_8)
             ?.takeIf { it.isNotBlank() }
     }
@@ -1327,6 +1363,7 @@ class LyricsService(
     )
 
     companion object {
+        private val writes = kotlinx.coroutines.sync.Mutex()
         const val DEFAULT_BASE_URL = "https://lrclib.net"
         const val DEFAULT_LYRICS_OVH_BASE_URL = "https://api.lyrics.ovh"
         private const val MAX_CACHE_FILES = 250

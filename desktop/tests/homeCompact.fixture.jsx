@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { HomeView } from '../src/views/HomeView';
 import { QueueDrawer } from '../src/components/QueueDrawer';
 import { CURATED_PLAYLISTS, MUSIC_GENRES } from '../src/utils/musicDiscovery';
+import { applyThemeToDocument } from '../src/theme/appearance';
 import '../src/styles/app.css';
 
 const checks = [];
@@ -98,7 +99,7 @@ window.__homePlayer = {
   isPlaying: true,
   playTrack: async (item, list) => calls.play.push({ uid: item.uid, count: list.length }),
   togglePlay: () => calls.toggle++,
-  playQueueList: async (items, title) => calls.queue.push({ uids: items.map(t => t.uid), title }),
+  playQueueList: async (items, title, continuous) => calls.queue.push({ continuous, uids: items.map(t => t.uid), title }),
   serverHealthy: true,
   feedLoading: false,
   refreshHomeFeed: async () => calls.refresh++,
@@ -171,6 +172,9 @@ function checkHomeLayout() {
 async function run() {
   window.IS_REACT_ACT_ENVIRONMENT = true;
   if(window.__HOME_FONT_SCALE) document.documentElement.style.fontSize = (16*window.__HOME_FONT_SCALE)+'px';
+  const light = window.innerWidth <= 860;
+  applyThemeToDocument({ bgHex: light ? '#faf7f2' : '#111216', accentHex: '#e5955d',
+    ambientLevel: 'off', artColors: ['#111216','#111216','#111216'] });
   const root = createRoot(document.getElementById('root'));
   const renderHome = () => root.render(<><main className="app-main"><HomeView /></main><QueueDrawer /></>);
   window.__homePlayer.setQueueOpen = value => { window.__homePlayer.queueOpen=value; renderHome(); };
@@ -193,6 +197,8 @@ async function run() {
   }
   const charts = find('.home-charts');
   const region = find('#home-charts-region');
+  check(getComputedStyle(region).color === (light ? 'rgb(27, 25, 23)' : 'rgb(243, 239, 230)'), 'region follows Home theme');
+  check(charts.scrollWidth <= charts.clientWidth + 1, 'chart controls fit available width');
   check(region.value === 'UA', 'explicit default chart country');
   check(find('.home-chart-grid').dataset.snapshotId === 'fixture-ua-popular-001', 'exact shared chart snapshot');
   check(all('.home-chart-card').map(el=>el.value).join(',') === '1,3', 'server rank gaps preserved');
@@ -236,6 +242,11 @@ async function run() {
     await click(find('.home-charts-refresh'));
     await wait(()=>find('.home-chart-empty')?.textContent.includes('Сервер ще не підтримує'));
     check(!find('.home-chart-grid'),'old backend never shows search results as chart');
+    check(!find('.home-charts-status'), 'empty state omits duplicate status');
+    chartFailure='offline';
+    await click(find('.home-charts-refresh'));
+    await wait(()=>find('.home-chart-empty')?.textContent.includes('Не вдалося'));
+    check(!find('.home-chart-grid'), 'failed refresh without cache keeps controls only');
     chartFailure='';
     await click(all('.home-charts-tabs button')[1]);
     await wait(()=>find('.home-chart-grid')?.dataset.snapshotId === 'fixture-global-viral-001');
@@ -252,6 +263,12 @@ async function run() {
     await wait(()=>find('.home-chart-empty')?.textContent.includes('Поки немає доступного рейтингу'));
     check(!find('.home-chart-grid'),'explicit unavailable clears last-known-good instead of inventing content');
     chartFailure='';
+    await click(find('.home-chart-global'));
+    check(region.value==='GLOBAL' && all('.home-charts-tabs button')[0].getAttribute('aria-pressed')==='true','explicit switch to global popular');
+    await click(find('.home-charts-refresh'));
+    await wait(()=>find('.home-chart-grid')?.dataset.snapshotId === 'fixture-global-popular-001');
+    check(!find('.home-chart-global'),'no redirect from global popular');
+    await click(all('.home-charts-tabs button')[1]);
   }
   const home = find('.home-page');
   const main = find('.app-main');
@@ -306,6 +323,7 @@ async function run() {
     await click(buttonText(find('.collection-panel'),'Грати все'));
     check(calls.queue.length === 3, 'collection play all');
     await click(buttonText(find('.collection-panel'),'Перемішати'));
+    check(calls.queue.every(call => call.continuous), 'Home launches continuous mixes');
     check(calls.queue.length === 4 && [...calls.queue[3].uids].sort().join() === [...calls.queue[2].uids].sort().join(), 'collection shuffle preserves tracks');
     await click(buttonText(find('.collection-panel'),'Оновити'));
     await wait(() => all('.collection-panel .track-row').length > 0);

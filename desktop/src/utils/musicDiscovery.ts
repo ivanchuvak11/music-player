@@ -1,3 +1,4 @@
+import { sequenceMix } from './mixSequence.ts';
 import { searchSoundCloud, searchYouTube } from '../api/musicApi.ts';
 import type { AppIconId } from '../components/AppIcons';
 import type { UnifiedTrack } from '../types/music';
@@ -523,47 +524,6 @@ export async function loadCollectionTracks(
   return merged;
 }
 
-function detectVibeQuery(track: UnifiedTrack, cleanArtist: string, cleanTitle: string): string {
-  const hay = `${track.title} ${track.artist} ${track.genre || ''}`.toLowerCase();
-  if (UA_CYRILLIC_RE.test(`${track.title} ${track.artist}`)) {
-    if (/(рок|rock|океан|бумбокс|антитіла|hardkiss|жадан)/i.test(hay)) {
-      return 'український рок інді хіти';
-    }
-    if (/(реп|rap|kalush|skofka|alyona|hip.?hop)/i.test(hay)) {
-      return 'український реп хіп хоп';
-    }
-    return 'українські хіти популярні пісні';
-  }
-  if (/(phonk|drift|cowbell|kordhell|dvrst|playaphonk|pharmacist|brazilian funk|фонк)/i.test(hay)) {
-    return 'drift phonk aggressive bass track';
-  }
-  if (/(workout|gym|hardstyle|zyzz|beast mode|training)/i.test(hay)) {
-    return 'workout gym motivation energy track';
-  }
-  if (/(lofi|lo-fi|chillhop|jazzhop|study beat)/i.test(hay)) {
-    return 'lofi hip hop chill beat instrumental';
-  }
-  if (/(synthwave|retrowave|outrun|darksynth|cyberpunk|kavinsky)/i.test(hay)) {
-    return 'synthwave retrowave night drive track';
-  }
-  if (/(metal|rock|nirvana|metallica|rammstein|linkin park|guitar)/i.test(hay)) {
-    return 'alternative hard rock hits official';
-  }
-  if (/(jazz|blues|sax|saxophone|sinatra)/i.test(hay)) {
-    return 'classic smooth jazz track';
-  }
-  if (/(ambient|relax|sleep|meditation|piano)/i.test(hay)) {
-    return 'calm ambient relaxing piano track';
-  }
-  if (/(rap|hip.?hop|trap|eminem|kendrick|travis)/i.test(hay)) {
-    return 'modern hip hop rap hits official';
-  }
-  if (cleanArtist && cleanArtist !== 'Music' && cleanArtist.length >= 2) {
-    return `${cleanArtist} similar artists songs`;
-  }
-  return `${cleanTitle || 'popular'} music official`;
-}
-
 export function filterSimilarAndAutoplayCandidates(
   ytCandidates: UnifiedTrack[],
   scCandidates: UnifiedTrack[],
@@ -633,23 +593,21 @@ export async function fetchSimilarAndAutoplayTracks(
   excludedSignatures: Set<string> = new Set(),
   limit = 20,
   existingTracks: UnifiedTrack[] = [],
+  signal?: AbortSignal,
+  origin: UnifiedTrack = seedTrack,
 ): Promise<UnifiedTrack[]> {
   const { artist: cleanArtist, title: cleanTitle } = extractCleanMetadata(seedTrack);
-  const combinedQuery = `${cleanArtist} ${cleanTitle}`.trim() || seedTrack.title || 'popular music';
-  const isGenericArtist =
-    !cleanArtist ||
-    cleanArtist.toLowerCase() === 'music' ||
-    cleanArtist.toLowerCase() === 'youtube' ||
-    cleanArtist.toLowerCase() === 'soundcloud';
-  const vibeQuery = detectVibeQuery(seedTrack, cleanArtist, cleanTitle);
-
-  const artistOrVibeQuery = isGenericArtist ? vibeQuery : `${cleanArtist} top songs`;
+  const anchor = extractCleanMetadata(origin).artist;
+  if (/^(music|unknown|unknown artist|youtube|soundcloud)$/i.test(anchor)) return [];
+  const combinedQuery = (cleanArtist + ' ' + cleanTitle).trim();
+  const artistOrVibeQuery = cleanArtist + ' official audio';
+  const vibeQuery = anchor + ' ' + (origin.genre || 'similar artists');
 
   const [yt1, yt2, sc1, ytVibe] = await Promise.allSettled([
-    searchYouTube(combinedQuery, 16),
-    searchYouTube(artistOrVibeQuery, 14),
-    searchSoundCloud(isGenericArtist ? cleanTitle || vibeQuery : cleanArtist, 14),
-    searchYouTube(vibeQuery, 14),
+    searchYouTube(combinedQuery, 16, signal),
+    searchYouTube(artistOrVibeQuery, 14, signal),
+    searchSoundCloud(anchor, 14, signal),
+    searchYouTube(vibeQuery, 14, signal),
   ]);
 
   const ytPool: UnifiedTrack[] = [
@@ -662,13 +620,14 @@ export async function fetchSimilarAndAutoplayTracks(
     isQualitySong(t),
   );
 
-  return filterSimilarAndAutoplayCandidates(
+  const candidates = filterSimilarAndAutoplayCandidates(
     ytPool,
     scPool,
     seedTrack,
     excludedUids,
     excludedSignatures,
-    limit,
+    limit * 2,
     existingTracks,
   );
+  return sequenceMix(candidates, seedTrack, origin, true, limit);
 }

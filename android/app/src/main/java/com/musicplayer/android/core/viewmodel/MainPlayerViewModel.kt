@@ -1,6 +1,7 @@
 package com.musicplayer.android.core.viewmodel
 
 import android.app.Application
+import com.musicplayer.android.core.audio.MixSession
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.musicplayer.android.core.audio.AudioCacheManager
@@ -157,6 +158,7 @@ class MainPlayerViewModel(
 
     private suspend fun clearAccountLocalState(previousAccountPlaylistIds: Set<Long>) {
         playerController.pause()
+        MixSession.start()
         playerController.setQueue(emptyList())
         lastSavedQueueSignature = null
         lastPositionSaveTimeMs = 0L
@@ -262,6 +264,7 @@ class MainPlayerViewModel(
         scope = viewModelScope,
         sessionManager = sessionManager,
         onPlayQueue = { tracks, startIndex -> playQueue(tracks, startIndex) },
+        onPlayMix = ::playMix,
         onCreateLocalPlaylistWithTracks = { name, tracks, onCreated ->
             createLocalPlaylistWithTracks(name, tracks, onCreated)
         }
@@ -495,12 +498,14 @@ class MainPlayerViewModel(
         //   • The track is playing (not just paused at end)
         //   • The track is NOT a radio live stream
         var lastAutoplayTriggeredForTrackId: String? = null
+        var lastMixVersion = MixSession.queueVersion
         var lastAutoplayTrackId: String? = null
         var lastAutoplayRetryOnEndedDone = false
         viewModelScope.launch {
             playerController.playbackState.collect { state ->
                 val track = state.currentTrack ?: return@collect
-                if (track.id != lastAutoplayTrackId) {
+                if (track.id != lastAutoplayTrackId || lastMixVersion != MixSession.queueVersion) {
+                    lastMixVersion = MixSession.queueVersion
                     lastAutoplayTrackId = track.id
                     lastAutoplayTriggeredForTrackId = null
                     lastAutoplayRetryOnEndedDone = false
@@ -512,7 +517,7 @@ class MainPlayerViewModel(
                 val shouldRetryEnded = state.isEnded && !lastAutoplayRetryOnEndedDone
                 val shouldTrigger = (track.id != lastAutoplayTriggeredForTrackId) || shouldRetryEnded
 
-                if (autoplayOn && repeatOff && !state.hasNext &&
+                if (MixSession.active && autoplayOn && repeatOff && !state.hasNext &&
                     !track.isLiveStream &&
                     (state.isPlaying || state.isEnded) &&
                     (isNearEnd || state.isEnded) &&
@@ -585,7 +590,7 @@ class MainPlayerViewModel(
     ): Triple<Set<String>, Set<String>, List<AudioTrack>> {
         val recentHistory = playHistory.value.take(25)
         val recentTracks = recentHistory.map { it.toAudioTrack() }
-        val existingTracks = currentQueue + recentTracks + currentTrack
+        val existingTracks = (currentQueue + recentTracks + currentTrack + MixSession.exclusions()).distinctBy { it.id }
         val existingIds = (currentQueue.map { it.id } + recentHistory.map { it.trackId } + currentTrack.id).toSet()
         val excludedSignatures = (
             currentQueue.map { com.musicplayer.android.core.audio.AutoplayService.buildTrackSignature(it.artist, it.title) } +
@@ -595,119 +600,42 @@ class MainPlayerViewModel(
         return Triple(existingIds, excludedSignatures, existingTracks)
     }
 
-    private suspend fun pickOfflineAutoplayFallback(
-        existingIds: Set<String>,
-        excludedSignatures: Set<String>,
-        existingTracks: List<AudioTrack> = emptyList(),
-        limit: Int = 12
-    ): List<AudioTrack> = withContext(Dispatchers.IO) {
-        val cachedDownloaded = runCatching {
-            db.cachedTrackDao().getDownloadedTracksSync()
-                .filter { it.hasValidDownloadedFile() }
-                .map { it.toAudioTrack() }
-        }.getOrDefault(emptyList())
-        val filtered = com.musicplayer.android.core.audio.PlaybackQueueDeduplicator.filterTracksAgainstExisting(
-            candidates = cachedDownloaded + _localTracks.value,
-            existingTracks = existingTracks,
-            excludedIds = existingIds,
-            excludedSignatures = excludedSignatures
-        )
-        filtered.shuffled().take(limit)
-    }
-
-    /**
-     * Fetches similar tracks and appends them to the current queue.
-     * Falls back to unplayed local/downloaded tracks if offline or no online matches.
-     */
-    private fun triggerAutoplay(currentTrack: AudioTrack, currentQueue: List<AudioTrack>) {
-        autoplayJob?.cancel()
+    private fun triggerAutoplay(currentTrack: AudioTrack, currentQueue: List<AudioTrack>, explicit: Boolean = false) {
+        if (!_autoplayEnabled.value || playbackState.value.repeatMode != PlaybackState.REPEAT_MODE_OFF) return
+        if (autoplayJob?.isActive == true) {
+            if (explicit) advancePendingMix = true
+            return
+        }
+        val token = MixSession.begin(currentTrack) ?: return
+        advancePendingMix = explicit
         autoplayJob = viewModelScope.launch {
             _isLoadingAutoplay.value = true
             try {
-                val (existingIds, excludedSignatures, existingTracks) = buildAutoplayExclusions(currentTrack, currentQueue)
-                var similar = com.musicplayer.android.core.audio.AutoplayService.fetchSimilarTracks(
-                    currentTrack = currentTrack,
-                    existingIds = existingIds,
-                    limit = 12,
-                    excludedSignatures = excludedSignatures,
-                    existingTracks = existingTracks
-                )
-                if (similar.isEmpty()) {
-                    similar = pickOfflineAutoplayFallback(existingIds, excludedSignatures, existingTracks, limit = 12)
-                }
-                val liveQueue = playbackState.value.queue
-                val toAppend = com.musicplayer.android.core.audio.PlaybackQueueDeduplicator.filterTracksAgainstExisting(
-                    candidates = similar,
-                    existingTracks = liveQueue + currentTrack
-                )
-                if (toAppend.isNotEmpty()) {
-                    playerController.addTracksToQueue(toAppend)
-                    android.util.Log.i("Autoplay", "Added ${toAppend.size} similar tracks to queue")
-                    val st = playbackState.value
-                    if (shouldAutoplayAdvanceAfterAppend(st.isEnded, st.isPlaying, userManuallyPaused.get())) {
-                        delay(150)
-                        playerController.playNext()
-                    }
-                } else {
-                    android.util.Log.w("Autoplay", "No similar tracks found for ${currentTrack.title}")
-                }
-            } catch (e: Exception) {
-                if (e !is kotlinx.coroutines.CancellationException) {
-                    android.util.Log.e("Autoplay", "Failed to fetch autoplay tracks: ${e.message}")
-                }
+                val (ids, signatures, tracks) = buildAutoplayExclusions(currentTrack, currentQueue)
+                val similar = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                    com.musicplayer.android.core.audio.AutoplayService.fetchSimilarTracks(
+                        currentTrack = currentTrack, existingIds = ids, limit = 12,
+                        origin = MixSession.origin ?: currentTrack,
+                        excludedSignatures = signatures, existingTracks = tracks
+                    )
+                }.orEmpty()
+                val state = playbackState.value
+                if (!_autoplayEnabled.value || userManuallyPaused.get()) return@launch
+                val advance = advancePendingMix || shouldAutoplayAdvanceAfterAppend(
+                    state.isEnded, state.isPlaying, userManuallyPaused.get())
+                MixSession.appendToPlayer(token, playerController, currentTrack, currentQueue, similar, advance)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                android.util.Log.w("Autoplay", "Unable to extend mix")
             } finally {
-                if (autoplayJob === currentCoroutineContext()[Job]) {
-                    _isLoadingAutoplay.value = false
-                }
+                MixSession.finish(token)
+                if (autoplayJob === currentCoroutineContext()[Job]) _isLoadingAutoplay.value = false
             }
         }
     }
 
-    /**
-     * Triggered when the user explicitly taps "Next" on the last song in the queue.
-     * Fetches similar tracks (with offline fallback), appends them, and immediately advances playback.
-     */
-    fun playNextWithAutoplay(currentTrack: AudioTrack, currentQueue: List<AudioTrack>) {
-        if (currentTrack.isLiveStream) return
-        autoplayJob?.cancel()
-        autoplayJob = viewModelScope.launch {
-            _isLoadingAutoplay.value = true
-            try {
-                val (existingIds, excludedSignatures, existingTracks) = buildAutoplayExclusions(currentTrack, currentQueue)
-                var similar = com.musicplayer.android.core.audio.AutoplayService.fetchSimilarTracks(
-                    currentTrack = currentTrack,
-                    existingIds = existingIds,
-                    limit = 15,
-                    excludedSignatures = excludedSignatures,
-                    existingTracks = existingTracks
-                )
-                if (similar.isEmpty()) {
-                    similar = pickOfflineAutoplayFallback(existingIds, excludedSignatures, existingTracks, limit = 15)
-                }
-                val liveQueue = playbackState.value.queue
-                val toAppend = com.musicplayer.android.core.audio.PlaybackQueueDeduplicator.filterTracksAgainstExisting(
-                    candidates = similar,
-                    existingTracks = liveQueue + currentTrack
-                )
-                if (toAppend.isNotEmpty()) {
-                    playerController.addTracksToQueue(toAppend)
-                    android.util.Log.i("Autoplay", "Explicit Next: appended ${toAppend.size} similar tracks")
-                    playerController.playNext()
-                } else if (currentQueue.size > 1) {
-                    playerController.setQueue(currentQueue, startIndex = 0, autoPlay = true)
-                }
-            } catch (e: Exception) {
-                if (e !is kotlinx.coroutines.CancellationException) {
-                    android.util.Log.e("Autoplay", "Failed to fetch autoplay on Next: ${e.message}")
-                }
-            } finally {
-                if (autoplayJob === currentCoroutineContext()[Job]) {
-                    _isLoadingAutoplay.value = false
-                }
-            }
-        }
-    }
-
+    private var advancePendingMix = false
 
     /**
      * Loads or refreshes the contextual recommendations block on the HOME screen (Variant 2).
@@ -720,8 +648,10 @@ class MainPlayerViewModel(
             ?: localFavorites.value.firstOrNull()?.toAudioTrack()
             ?: trendingOnlineTracks.value.firstOrNull()
 
-        if (effectiveSeed == null) {
-            _homeSimilarTracks.value = emptyList()
+        homeSimilarJob?.cancel()
+        _homeSimilarTracks.value = emptyList()
+        _isHomeSimilarLoading.value = false
+        if (effectiveSeed == null || effectiveSeed.isLiveStream || effectiveSeed.isLocal) {
             _homeSimilarSeedTitle.value = null
             return
         }
@@ -740,7 +670,6 @@ class MainPlayerViewModel(
             }
         }
 
-        homeSimilarJob?.cancel()
         homeSimilarJob = viewModelScope.launch {
             _isHomeSimilarLoading.value = true
             try {
@@ -750,6 +679,7 @@ class MainPlayerViewModel(
                     backendBaseUrl = sessionManager.getBaseUrl(),
                     limit = 16
                 ).filter { com.musicplayer.android.core.audio.UnplayableTrackRegistry.isTrackDisplayable(it) }
+                if (homeSimilarJob !== currentCoroutineContext()[Job]) return@launch
                 if (results.isNotEmpty()) {
                     homeSimilarCache[effectiveSeed.id] = results
                     _homeSimilarTracks.value = results
@@ -825,6 +755,7 @@ class MainPlayerViewModel(
      * and starts playback immediately.
      */
     fun playSimilarTracks(seedTrack: AudioTrack) {
+        val generation = MixSession.generation
         similarTracksJob?.cancel()
         similarTracksJob = viewModelScope.launch {
             _isLoadingSimilarTracks.value = true
@@ -836,17 +767,17 @@ class MainPlayerViewModel(
                     existingIds = setOf(seedTrack.id),
                     limit = 20
                 ).filter { com.musicplayer.android.core.audio.UnplayableTrackRegistry.isTrackDisplayable(it) }
+                if (generation != MixSession.generation) return@launch
                 if (results.isNotEmpty()) {
                     val fullQueue = listOf(seedTrack) + results
-                    playQueue(fullQueue, startIndex = 0)
+                    playMix(fullQueue, 0)
                 } else {
-                    playTrack(seedTrack)
+                    playMix(listOf(seedTrack), 0)
                 }
-            } catch (e: Exception) {
-                if (e !is kotlinx.coroutines.CancellationException) {
-                    android.util.Log.e("Autoplay", "Failed to play similar mix: ${e.message}")
-                }
-                playTrack(seedTrack)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (generation == MixSession.generation) playMix(listOf(seedTrack), 0)
             } finally {
                 if (similarTracksJob === currentCoroutineContext()[Job]) {
                     _isLoadingSimilarTracks.value = false
@@ -872,6 +803,7 @@ class MainPlayerViewModel(
 
     /** Toggle the Autoplay setting and persist it. */
     fun toggleAutoplay() {
+        cancelPendingAutoplay()
         val next = !_autoplayEnabled.value
         _autoplayEnabled.value = next
         sessionManager.saveAutoplayEnabled(next)
@@ -879,6 +811,7 @@ class MainPlayerViewModel(
 
     /** Set Autoplay explicitly and persist it. */
     fun setAutoplayEnabled(enabled: Boolean) {
+        cancelPendingAutoplay()
         _autoplayEnabled.value = enabled
         sessionManager.saveAutoplayEnabled(enabled)
     }
@@ -910,6 +843,7 @@ class MainPlayerViewModel(
                 } else {
                     0L
                 }
+                MixSession.start()
                 playerController.setQueue(
                     tracks = lastSession.queue,
                     startIndex = lastSession.startIndex,
@@ -931,6 +865,7 @@ class MainPlayerViewModel(
     fun getLastPlayedTrack(): Pair<AudioTrack, Long>? = sessionManager.getLastPlayedTrack()
 
     fun pause() {
+        cancelPendingAutoplay()
         userManuallyPaused.set(true)
         // Immediately persist current position and queue upon pausing to never lose playback state
         val state = playbackState.value
@@ -955,15 +890,17 @@ class MainPlayerViewModel(
                 return
             }
             if (_autoplayEnabled.value && current != null && !current.isLiveStream) {
-                playNextWithAutoplay(current, state.queue)
+                triggerAutoplay(current, state.queue, explicit = true)
                 return
             }
             return
         }
+        cancelPendingAutoplay()
         playerController.playNext()
     }
 
     fun playPrevious() {
+        cancelPendingAutoplay()
         userManuallyPaused.set(false)
         val state = playbackState.value
         if (state.currentPositionMs > 3_500L) {
@@ -988,7 +925,10 @@ class MainPlayerViewModel(
         }
     }
 
-    fun seekTo(positionMs: Long) = playerController.seekTo(positionMs)
+    fun seekTo(positionMs: Long) {
+        cancelPendingAutoplay()
+        playerController.seekTo(positionMs)
+    }
 
     fun loadLyricsForCurrentTrack(forceRefresh: Boolean = false) =
         lyricsManager.loadLyricsForCurrentTrack(forceRefresh)
@@ -1001,25 +941,31 @@ class MainPlayerViewModel(
 
     fun adjustLyricsSyncOffset(deltaMs: Long) = lyricsManager.adjustLyricsSyncOffset(deltaMs)
 
+    fun lyricPositionMs() = playerController.lyricPositionMs()
+
     fun setLyricsViewVisible(visible: Boolean) = lyricsManager.setLyricsViewVisible(visible)
 
     fun resetLyricsSyncOffset() = lyricsManager.resetLyricsSyncOffset()
 
-    fun importLyricsForCurrentTrack(lrcContent: String) =
-        lyricsManager.importLyricsForCurrentTrack(lrcContent)
+    fun confirmLyrics(expected: LyricsUiState.Ready) = lyricsManager.confirmLyrics(expected)
+    fun importLyricsForCurrentTrack(lrcContent: String, expected: PlaybackState, expectedKey: String) =
+        lyricsManager.importLyricsForCurrentTrack(lrcContent, expected, expectedKey)
 
     fun toggleShuffle() {
+        cancelPendingAutoplay()
         val nextMode = !playbackState.value.shuffleModeEnabled
         playerController.setShuffleMode(nextMode)
         sessionManager.saveShuffleMode(nextMode)
     }
 
     fun setShuffleMode(enabled: Boolean) {
+        cancelPendingAutoplay()
         playerController.setShuffleMode(enabled)
         sessionManager.saveShuffleMode(enabled)
     }
 
     fun setRepeatMode(repeatMode: Int) {
+        cancelPendingAutoplay()
         playerController.setRepeatMode(repeatMode)
         sessionManager.saveRepeatMode(repeatMode)
     }
@@ -1043,6 +989,7 @@ class MainPlayerViewModel(
     }
 
     private fun cancelPendingAutoplay() {
+        MixSession.invalidate()
         autoplayJob?.cancel()
         autoplayJob = null
         _isLoadingAutoplay.value = false
@@ -1093,6 +1040,7 @@ class MainPlayerViewModel(
             return
         }
 
+        if (playbackState.value.queue.none { areTrackIdsEqual(it.id, track.id) }) MixSession.start()
         playerController.playTrack(track)
     }
 
@@ -1117,9 +1065,20 @@ class MainPlayerViewModel(
         }
     }
 
+    fun playMix(tracks: List<AudioTrack>, startIndex: Int) {
+        val seed = tracks.getOrNull(startIndex) ?: return
+        val mix = com.musicplayer.android.core.audio.PlaybackQueueDeduplicator
+            .buildSearchPlaybackQueue(tracks, seed).tracks
+        cancelPendingAutoplay()
+        userManuallyPaused.set(false)
+        MixSession.start(mix)
+        playerController.setQueue(mix, 0, autoPlay = true)
+    }
+
     fun playQueue(tracks: List<AudioTrack>, startIndex: Int = 0) {
         userManuallyPaused.set(false)
         cancelPendingAutoplay()
+        MixSession.start()
         playerController.setQueue(tracks, startIndex, autoPlay = true)
     }
 
@@ -1176,18 +1135,28 @@ class MainPlayerViewModel(
 
     // Queue Management
     fun addToQueue(track: AudioTrack) {
+        if (MixSession.active) MixSession.remember(listOf(track))
         playerController.addToQueue(track)
     }
 
     fun addTracksToQueue(tracks: List<AudioTrack>) {
+        if (MixSession.active) MixSession.remember(tracks)
         playerController.addTracksToQueue(tracks)
     }
 
     fun removeFromQueue(index: Int) {
+        cancelPendingAutoplay()
+        val removingLast = index == 0 && playbackState.value.queue.size == 1
         playerController.removeFromQueue(index)
+        if (removingLast && playbackState.value.queue.isEmpty()) {
+            MixSession.start()
+            lastSavedQueueSignature = null
+            sessionManager.clearPlaybackSession()
+        }
     }
 
     fun skipToQueueItem(index: Int) {
+        cancelPendingAutoplay()
         playerController.skipToQueueItem(index)
     }
 
@@ -1452,9 +1421,10 @@ class MainPlayerViewModel(
         cancelPendingAutoplay()
         viewModelScope.launch {
             try {
+                val generation = MixSession.generation
                 val tracks = db.localPlaylistDao().getTracksForPlaylistSync(playlistId).map { it.toAudioTrack() }
-                if (tracks.isNotEmpty()) {
-                    playerController.setQueue(tracks, startIndex)
+                if (tracks.isNotEmpty() && generation == MixSession.generation) {
+                    playQueue(tracks, startIndex)
                 }
             } catch (e: Exception) {
                 e.printStackTrace()

@@ -142,7 +142,7 @@ class LyricsTest {
             }
         }
 
-        val service = LyricsService(client, tempFolder.newFolder("cache"), "https://lrclib.test")
+        val service = LyricsService(client, tempFolder.newFolder("cache"), "https://lrclib.test", allowRemote = true)
         val track = AudioTrack(
             id = "yt_123",
             title = "Test Song (Official Video)",
@@ -174,7 +174,7 @@ class LyricsTest {
             networkCalled = true
             404 to ""
         }
-        val service = LyricsService(client, tempFolder.newFolder("cache"), "https://lrclib.test")
+        val service = LyricsService(client, tempFolder.newFolder("cache"), "https://lrclib.test", allowRemote = true)
 
         val radioTrack = AudioTrack(
             id = "radio_1",
@@ -311,7 +311,7 @@ class LyricsTest {
         val service = LyricsService(
             httpClient = client,
             cacheRootDir = tempFolder.newFolder("cache_ne_guard"),
-            baseUrl = "https://lrclib.test",
+            baseUrl = "https://lrclib.test", allowRemote = true,
             neteaseBaseUrl = "https://netease.test"
         )
         val wrongSong = service.fetchLyrics(
@@ -369,7 +369,7 @@ class LyricsTest {
         val service = LyricsService(
             httpClient = client,
             cacheRootDir = tempFolder.newFolder("cache_ne"),
-            baseUrl = "https://lrclib.test",
+            baseUrl = "https://lrclib.test", allowRemote = true,
             neteaseBaseUrl = "https://netease.test"
         )
         val track = AudioTrack(
@@ -406,7 +406,7 @@ class LyricsTest {
         val offlineService = LyricsService(
             httpClient = offlineClient,
             cacheRootDir = offlineCache,
-            baseUrl = "https://lrclib.test",
+            baseUrl = "https://lrclib.test", allowRemote = true,
             neteaseBaseUrl = "https://netease.test",
             nowMs = { fakeTime }
         )
@@ -427,7 +427,7 @@ class LyricsTest {
         val onlineService = LyricsService(
             httpClient = onlineNotFoundClient,
             cacheRootDir = offlineCache,
-            baseUrl = "https://lrclib.test",
+            baseUrl = "https://lrclib.test", allowRemote = true,
             neteaseBaseUrl = "https://netease.test",
             nowMs = { fakeTime }
         )
@@ -609,7 +609,7 @@ class LyricsTest {
         val service = LyricsService(
             httpClient = client,
             cacheRootDir = cacheDir,
-            baseUrl = "https://lrclib.test",
+            baseUrl = "https://lrclib.test", allowRemote = true,
             neteaseBaseUrl = "https://netease.test",
             lyricsOvhBaseUrl = "https://ovh.test"
         )
@@ -790,7 +790,7 @@ class LyricsTest {
             }
         }
         val cacheDir = tempFolder.newFolder("pool_cache")
-        val pooledService = LyricsService(client, cacheDir, "https://lrclib.test")
+        val pooledService = LyricsService(client, cacheDir, "https://lrclib.test", allowRemote = true)
         val track = AudioTrack("yt_mv", "Blinding Lights (Official Video)", "The Weeknd", "https://example.com/v.mp3", durationMs = 263_000L)
         val liveRes = pooledService.fetchLyrics(track) as LyricsFetchResult.Found
         assertEquals(35_990L, liveRes.syncedLines.first().timestampMs)
@@ -820,7 +820,7 @@ class LyricsTest {
                 else -> 404 to ""
             }
         }
-        val instBypassService = LyricsService(instBypassClient, null, "https://lrclib.test")
+        val instBypassService = LyricsService(instBypassClient, null, "https://lrclib.test", allowRemote = true)
         val arminTrack = AudioTrack(
             "yt_armin",
             "Armin van Buuren feat. Sharon den Adel - In And Out Of Love (Official Music Video)",
@@ -989,7 +989,7 @@ class LyricsTest {
         val service = LyricsService(
             httpClient = client,
             cacheRootDir = tempFolder.newFolder("cache_ne_null_yrc"),
-            baseUrl = "https://lrclib.test",
+            baseUrl = "https://lrclib.test", allowRemote = true,
             neteaseBaseUrl = "https://netease.test"
         )
         val res = service.fetchLyrics(

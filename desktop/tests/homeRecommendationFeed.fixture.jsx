@@ -28,6 +28,7 @@ const similarRows={
   youtube:[raw('seed2','Fictional seed song (Official Audio)','Seed Artist - Topic'),raw('bad5','Best Jazz Playlist','Catalog'),raw('similarA','Synthetic jazz song','Context Artist')],
   soundcloud:[raw('cover','Fictional seed song (Cover)','Other Artist'),raw('translation','Fictional seed song (Переклад українською)','Uploader'),raw('similarB','Separate context song','Context Artist 2')],
 };
+let mixPage=false, round=0;
 window.fetch=async url=>{
   const parsed=new URL(String(url),'http://127.0.0.1');
   const path=parsed.pathname;
@@ -35,6 +36,11 @@ window.fetch=async url=>{
   if(path==='/api/health')return Response.json({status:'healthy'});
   if(path==='/api/radio/popular')return Response.json([radio]);
   if(path==='/api/youtube/search'||path==='/api/soundcloud/search'){
+    if(mixPage) return Response.json(path.includes('youtube')?[
+      raw('drift','Festival Dub','Unrelated Singer'),
+      raw('nextMix','Golden Horizon','Artist Alpha'),
+      ...(round===2?[raw('nextMix2','Moonlight Harbor','Artist Alpha')]:[])
+    ]:[]);
     calls.push({path,query});
     const contextual=/seed artist|smooth jazz|jazz blues/.test(query);
     const source=path.includes('youtube')?'youtube':'soundcloud';
@@ -81,6 +87,21 @@ async function run(){
   await wait(()=>latest.currentTrack?.source==='radio'&&latest.similarTracks.length===0);
   check(visibleSimilar().length===0,'non-song seed does not retain stale song context');
   check(window.__mockAudio.loaded.every(t=>t.source==='radio'),'no recommendation triggered audio playback; test playback kick used mocked radio only');
+  await act(async()=>{latest.toggleAutoplay();});
+  for(const selector of ['.cta-primary','[aria-labelledby="home-recommendations-title"] .section-hdr button']){
+    const before=window.__mockAudio.loaded.length;
+    await act(async()=>{find(selector).click();await sleep(10);});
+    const first=latest.currentTrack.uid;
+    await act(async()=>{window.__mockAudio.emitEnded();await sleep(20);});
+    check(latest.currentTrack.uid!==first,'Home advances to different artist with same title');
+    round++;
+    mixPage=true;
+    await act(async()=>{window.__mockAudio.emitEnded();await sleep(20);});
+    check(latest.currentTrack.uid===(round===1?'youtube:nextMix':'youtube:nextMix2'),'Home skips unrelated and recently played candidates');
+    await act(async()=>{window.__mockAudio.emitEnded();await sleep(20);});
+    check(!latest.isPlaying&&window.__mockAudio.loaded.length===before+3,'Home stops on repeated page');
+    mixPage=false;
+  }
   find('#report').textContent='PASS '+checks.length+': '+checks.join('; ');
 }
 run().catch(error=>{find('#report').textContent='FAIL after '+checks.join('; ')+': '+(error?.stack||String(error));});

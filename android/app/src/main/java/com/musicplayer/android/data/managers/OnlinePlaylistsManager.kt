@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 class OnlinePlaylistsManager(
     private val scope: CoroutineScope,
     private val sessionManager: SessionManager,
+    private val onPlayMix: (List<AudioTrack>, Int) -> Unit,
     private val onPlayQueue: (List<AudioTrack>, Int) -> Unit,
     private val onCreateLocalPlaylistWithTracks: (String, List<AudioTrack>, ((Long) -> Unit)?) -> Unit
 ) {
@@ -95,7 +96,7 @@ class OnlinePlaylistsManager(
     fun playCuratedPlaylist(playlist: CuratedPlaylist, startIndex: Int = 0) {
         scope.launch {
             if (playlist.tracks.isNotEmpty()) {
-                onPlayQueue(playlist.tracks, startIndex)
+                onPlayMix(playlist.tracks, startIndex)
                 return@launch
             }
             if (playlist.searchQuery.isNotBlank()) {
@@ -109,7 +110,7 @@ class OnlinePlaylistsManager(
                         _curatedPlaylists.value = _curatedPlaylists.value.map {
                             if (it.id == playlist.id) it.copy(tracks = tracks) else it
                         }
-                        onPlayQueue(tracks, startIndex)
+                        onPlayMix(tracks, startIndex)
                     }
                 } catch (e: Exception) {
                     Log.e("ExternalPlaylistsCoord", "Failed to load curated playlist: ${playlist.title}", e)
@@ -129,7 +130,7 @@ class OnlinePlaylistsManager(
                 }
                 val tracks = dtoList.map { it.toAudioTrack(sessionManager.getBaseUrl()) }
                 if (tracks.isNotEmpty()) {
-                    onPlayQueue(tracks, 0)
+                    onPlayMix(tracks, 0)
                 }
             } catch (e: Exception) {
                 Log.e("ExternalPlaylistsCoord", "Failed to load genre tracks: ${genre.name}", e)

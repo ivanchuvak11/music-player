@@ -378,3 +378,8 @@ object AudioCacheManager {
         activeEvictor = null
     }
 }
+
+internal fun deferredAudioSource(build: () -> DataSource.Factory): DataSource.Factory {
+    val delegate by lazy(build)
+    return DataSource.Factory { delegate.createDataSource() }
+}

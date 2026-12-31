@@ -1,0 +1,1867 @@
+{
+  "sha": "10819a2aae79b2827ec299f2080d74c1f2362105f76d0c7b2aaeda081bcf950b",
+  "dev": {
+    "windows": {
+      "import": {
+        "n": 10080,
+        "tp": 2460,
+        "tn": 4320,
+        "fp": 2160,
+        "fn": 1140,
+        "precision": 53.247,
+        "recall": 68.333,
+        "accepted": 45.833,
+        "correctYield": 24.405,
+        "far": 33.333,
+        "frr": 31.667
+      },
+      "binding": {
+        "n": 4680,
+        "tp": 2160,
+        "tn": 2160,
+        "fp": 360,
+        "fn": 0,
+        "precision": 85.714,
+        "recall": 100,
+        "accepted": 53.846,
+        "correctYield": 46.154,
+        "far": 14.286,
+        "frr": 0
+      },
+      "timing": {
+        "files": 1080,
+        "exactStarts": 1080,
+        "exactText": 1080,
+        "positions": 172800,
+        "correct": 172800,
+        "taggedTokens": 1080,
+        "wordLabels": 1080,
+        "onsets": 1080,
+        "ends": 1080,
+        "untaggedWithWords": 0
+      },
+      "stress": {
+        "badSeconds": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "[00:79]Ґі179"
+            ],
+            "starts": [],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "mixedInvalid": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179",
+              "[00:79]Vz0"
+            ],
+            "starts": [],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "doubleOffset": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179"
+            ],
+            "starts": [],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "reverseWords": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179 Vz0"
+            ],
+            "starts": [
+              1279
+            ],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "sameWordStart": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179 Vz0"
+            ],
+            "starts": [
+              1279
+            ],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "mixedPlain": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179",
+              "Vz0"
+            ],
+            "starts": [],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "noWordEnd": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179 Vz0"
+            ],
+            "starts": [
+              1279
+            ],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "crossBoundary": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179Vz0",
+              "Yo179"
+            ],
+            "starts": [
+              1279,
+              2230
+            ],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "ambiguousTag": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179 [00:01.749]Vz0"
+            ],
+            "starts": [],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        }
+      },
+      "strata": {
+        "import": {
+          "tp": 2460,
+          "tn": 4320,
+          "fp": 2160,
+          "fn": 1140
+        },
+        "import/exact": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/case": {
+          "tp": 300,
+          "tn": 0,
+          "fp": 0,
+          "fn": 60
+        },
+        "import/unicode": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/nbsp": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/plain": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/noHeaderCorrect": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/artistAlias": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/videoTag": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 0,
+          "fn": 360
+        },
+        "import/creditedDuo": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 0,
+          "fn": 360
+        },
+        "import/transliteratedAlias": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 0,
+          "fn": 360
+        },
+        "import/sameTitle": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/otherTitle": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/differentDuo": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/live": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/remix": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/cover": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/clean": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/explicit": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/instrumental": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/wrongNoHeader": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 360,
+          "fn": 0
+        },
+        "import/wrongPlain": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 360,
+          "fn": 0
+        },
+        "import/wrongLanguage": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 360,
+          "fn": 0
+        },
+        "import/wrongDurationHeader": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/wrongSameCredits": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 360,
+          "fn": 0
+        },
+        "import/hiddenInstrumental": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 360,
+          "fn": 0
+        },
+        "import/unknown": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 360,
+          "fn": 0
+        },
+        "import/multipleConflicting": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/noId": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding": {
+          "tp": 2160,
+          "tn": 2160,
+          "fp": 360,
+          "fn": 0
+        },
+        "binding/same": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/case": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/nfc": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/durationJitter": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/lateDuration": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/creditFix": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/otherId": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/otherSource": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/changedArtist": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/newVersion": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/differentDuration": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/reusedIdAndLabels": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 360,
+          "fn": 0
+        },
+        "binding/localPathCollision": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        }
+      }
+    },
+    "android": {
+      "import": {
+        "n": 10080,
+        "tp": 2460,
+        "tn": 4320,
+        "fp": 2160,
+        "fn": 1140,
+        "precision": 53.247,
+        "recall": 68.333,
+        "accepted": 45.833,
+        "correctYield": 24.405,
+        "far": 33.333,
+        "frr": 31.667
+      },
+      "binding": {
+        "n": 4680,
+        "tp": 2160,
+        "tn": 2160,
+        "fp": 360,
+        "fn": 0,
+        "precision": 85.714,
+        "recall": 100,
+        "accepted": 53.846,
+        "correctYield": 46.154,
+        "far": 14.286,
+        "frr": 0
+      },
+      "timing": {
+        "files": 1080,
+        "exactStarts": 1080,
+        "exactText": 1080,
+        "positions": 172800,
+        "correct": 172800,
+        "taggedTokens": 1080,
+        "wordLabels": 1080,
+        "onsets": 1080,
+        "ends": 1080,
+        "untaggedWithWords": 0
+      },
+      "stress": {
+        "badSeconds": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "[00:79]Ґі179"
+            ],
+            "starts": [],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "mixedInvalid": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179",
+              "[00:79]Vz0"
+            ],
+            "starts": [],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "doubleOffset": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179"
+            ],
+            "starts": [],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "reverseWords": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179 Vz0"
+            ],
+            "starts": [
+              1279
+            ],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "sameWordStart": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179 Vz0"
+            ],
+            "starts": [
+              1279
+            ],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "mixedPlain": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179",
+              "Vz0"
+            ],
+            "starts": [],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "noWordEnd": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179 Vz0"
+            ],
+            "starts": [
+              1279
+            ],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "crossBoundary": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179Vz0",
+              "Yo179"
+            ],
+            "starts": [
+              1279,
+              2230
+            ],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "ambiguousTag": {
+          "n": 360,
+          "accepted": 360,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі179 [00:01.749]Vz0"
+            ],
+            "starts": [],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        }
+      },
+      "strata": {
+        "import": {
+          "tp": 2460,
+          "tn": 4320,
+          "fp": 2160,
+          "fn": 1140
+        },
+        "import/exact": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/case": {
+          "tp": 300,
+          "tn": 0,
+          "fp": 0,
+          "fn": 60
+        },
+        "import/unicode": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/nbsp": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/plain": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/noHeaderCorrect": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/artistAlias": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/videoTag": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 0,
+          "fn": 360
+        },
+        "import/creditedDuo": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 0,
+          "fn": 360
+        },
+        "import/transliteratedAlias": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 0,
+          "fn": 360
+        },
+        "import/sameTitle": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/otherTitle": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/differentDuo": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/live": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/remix": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/cover": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/clean": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/explicit": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/instrumental": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/wrongNoHeader": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 360,
+          "fn": 0
+        },
+        "import/wrongPlain": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 360,
+          "fn": 0
+        },
+        "import/wrongLanguage": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 360,
+          "fn": 0
+        },
+        "import/wrongDurationHeader": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/wrongSameCredits": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 360,
+          "fn": 0
+        },
+        "import/hiddenInstrumental": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 360,
+          "fn": 0
+        },
+        "import/unknown": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 360,
+          "fn": 0
+        },
+        "import/multipleConflicting": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/noId": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding": {
+          "tp": 2160,
+          "tn": 2160,
+          "fp": 360,
+          "fn": 0
+        },
+        "binding/same": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/case": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/nfc": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/durationJitter": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/lateDuration": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/creditFix": {
+          "tp": 360,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/otherId": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/otherSource": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/changedArtist": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/newVersion": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/differentDuration": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/reusedIdAndLabels": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 360,
+          "fn": 0
+        },
+        "binding/localPathCollision": {
+          "tp": 0,
+          "tn": 360,
+          "fp": 0,
+          "fn": 0
+        }
+      }
+    },
+    "disagreement": {}
+  },
+  "holdout": {
+    "windows": {
+      "import": {
+        "n": 3360,
+        "tp": 820,
+        "tn": 1440,
+        "fp": 720,
+        "fn": 380,
+        "precision": 53.247,
+        "recall": 68.333,
+        "accepted": 45.833,
+        "correctYield": 24.405,
+        "far": 33.333,
+        "frr": 31.667
+      },
+      "binding": {
+        "n": 1560,
+        "tp": 720,
+        "tn": 720,
+        "fp": 120,
+        "fn": 0,
+        "precision": 85.714,
+        "recall": 100,
+        "accepted": 53.846,
+        "correctYield": 46.154,
+        "far": 14.286,
+        "frr": 0
+      },
+      "timing": {
+        "files": 360,
+        "exactStarts": 360,
+        "exactText": 360,
+        "positions": 57600,
+        "correct": 57600,
+        "taggedTokens": 360,
+        "wordLabels": 360,
+        "onsets": 360,
+        "ends": 360,
+        "untaggedWithWords": 0
+      },
+      "stress": {
+        "badSeconds": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "[00:79]Ґі1445"
+            ],
+            "starts": [],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "mixedInvalid": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445",
+              "[00:79]Vz360"
+            ],
+            "starts": [],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "doubleOffset": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445"
+            ],
+            "starts": [],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "reverseWords": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445 Vz360"
+            ],
+            "starts": [
+              1745
+            ],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "sameWordStart": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445 Vz360"
+            ],
+            "starts": [
+              1745
+            ],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "mixedPlain": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445",
+              "Vz360"
+            ],
+            "starts": [],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "noWordEnd": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445 Vz360"
+            ],
+            "starts": [
+              1745
+            ],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "crossBoundary": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445Vz360",
+              "Yo1445"
+            ],
+            "starts": [
+              1745,
+              2696
+            ],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        },
+        "ambiguousTag": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445 [00:02.215]Vz360"
+            ],
+            "starts": [],
+            "active": [],
+            "words": [],
+            "ws": [],
+            "we": []
+          }
+        }
+      },
+      "strata": {
+        "import": {
+          "tp": 820,
+          "tn": 1440,
+          "fp": 720,
+          "fn": 380
+        },
+        "import/exact": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/case": {
+          "tp": 100,
+          "tn": 0,
+          "fp": 0,
+          "fn": 20
+        },
+        "import/unicode": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/nbsp": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/plain": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/noHeaderCorrect": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/artistAlias": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/videoTag": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 0,
+          "fn": 120
+        },
+        "import/creditedDuo": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 0,
+          "fn": 120
+        },
+        "import/transliteratedAlias": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 0,
+          "fn": 120
+        },
+        "import/sameTitle": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/otherTitle": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/differentDuo": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/live": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/remix": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/cover": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/clean": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/explicit": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/instrumental": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/wrongNoHeader": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 120,
+          "fn": 0
+        },
+        "import/wrongPlain": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 120,
+          "fn": 0
+        },
+        "import/wrongLanguage": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 120,
+          "fn": 0
+        },
+        "import/wrongDurationHeader": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/wrongSameCredits": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 120,
+          "fn": 0
+        },
+        "import/hiddenInstrumental": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 120,
+          "fn": 0
+        },
+        "import/unknown": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 120,
+          "fn": 0
+        },
+        "import/multipleConflicting": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/noId": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding": {
+          "tp": 720,
+          "tn": 720,
+          "fp": 120,
+          "fn": 0
+        },
+        "binding/same": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/case": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/nfc": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/durationJitter": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/lateDuration": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/creditFix": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/otherId": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/otherSource": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/changedArtist": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/newVersion": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/differentDuration": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/reusedIdAndLabels": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 120,
+          "fn": 0
+        },
+        "binding/localPathCollision": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        }
+      }
+    },
+    "android": {
+      "import": {
+        "n": 3360,
+        "tp": 820,
+        "tn": 1440,
+        "fp": 720,
+        "fn": 380,
+        "precision": 53.247,
+        "recall": 68.333,
+        "accepted": 45.833,
+        "correctYield": 24.405,
+        "far": 33.333,
+        "frr": 31.667
+      },
+      "binding": {
+        "n": 1560,
+        "tp": 720,
+        "tn": 720,
+        "fp": 120,
+        "fn": 0,
+        "precision": 85.714,
+        "recall": 100,
+        "accepted": 53.846,
+        "correctYield": 46.154,
+        "far": 14.286,
+        "frr": 0
+      },
+      "timing": {
+        "files": 360,
+        "exactStarts": 360,
+        "exactText": 360,
+        "positions": 57600,
+        "correct": 57600,
+        "taggedTokens": 360,
+        "wordLabels": 360,
+        "onsets": 360,
+        "ends": 360,
+        "untaggedWithWords": 0
+      },
+      "stress": {
+        "badSeconds": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "[00:79]Ґі1445"
+            ],
+            "starts": [],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "mixedInvalid": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445",
+              "[00:79]Vz360"
+            ],
+            "starts": [],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "doubleOffset": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445"
+            ],
+            "starts": [],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "reverseWords": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445 Vz360"
+            ],
+            "starts": [
+              1745
+            ],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "sameWordStart": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445 Vz360"
+            ],
+            "starts": [
+              1745
+            ],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "mixedPlain": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445",
+              "Vz360"
+            ],
+            "starts": [],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "noWordEnd": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445 Vz360"
+            ],
+            "starts": [
+              1745
+            ],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "crossBoundary": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445Vz360",
+              "Yo1445"
+            ],
+            "starts": [
+              1745,
+              2696
+            ],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        },
+        "ambiguousTag": {
+          "n": 120,
+          "accepted": 120,
+          "wordFiles": 0,
+          "example": {
+            "ok": true,
+            "texts": [
+              "Ґі1445 [00:02.215]Vz360"
+            ],
+            "starts": [],
+            "words": [],
+            "ws": [],
+            "we": [],
+            "active": []
+          }
+        }
+      },
+      "strata": {
+        "import": {
+          "tp": 820,
+          "tn": 1440,
+          "fp": 720,
+          "fn": 380
+        },
+        "import/exact": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/case": {
+          "tp": 100,
+          "tn": 0,
+          "fp": 0,
+          "fn": 20
+        },
+        "import/unicode": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/nbsp": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/plain": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/noHeaderCorrect": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/artistAlias": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/videoTag": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 0,
+          "fn": 120
+        },
+        "import/creditedDuo": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 0,
+          "fn": 120
+        },
+        "import/transliteratedAlias": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 0,
+          "fn": 120
+        },
+        "import/sameTitle": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/otherTitle": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/differentDuo": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/live": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/remix": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/cover": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/clean": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/explicit": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/instrumental": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/wrongNoHeader": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 120,
+          "fn": 0
+        },
+        "import/wrongPlain": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 120,
+          "fn": 0
+        },
+        "import/wrongLanguage": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 120,
+          "fn": 0
+        },
+        "import/wrongDurationHeader": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/wrongSameCredits": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 120,
+          "fn": 0
+        },
+        "import/hiddenInstrumental": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 120,
+          "fn": 0
+        },
+        "import/unknown": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 120,
+          "fn": 0
+        },
+        "import/multipleConflicting": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "import/noId": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding": {
+          "tp": 720,
+          "tn": 720,
+          "fp": 120,
+          "fn": 0
+        },
+        "binding/same": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/case": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/nfc": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/durationJitter": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/lateDuration": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/creditFix": {
+          "tp": 120,
+          "tn": 0,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/otherId": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/otherSource": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/changedArtist": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/newVersion": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/differentDuration": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        },
+        "binding/reusedIdAndLabels": {
+          "tp": 0,
+          "tn": 0,
+          "fp": 120,
+          "fn": 0
+        },
+        "binding/localPathCollision": {
+          "tp": 0,
+          "tn": 120,
+          "fp": 0,
+          "fn": 0
+        }
+      }
+    },
+    "disagreement": {}
+  },
+  "pollModel": {
+    "1": {
+      "mean": 15.5,
+      "p95": 30,
+      "max": 31,
+      "after100msStallMax": 131
+    },
+    "2": {
+      "mean": 31,
+      "p95": 60,
+      "max": 62,
+      "after100msStallMax": 262
+    },
+    "0.5": {
+      "mean": 7.75,
+      "p95": 15,
+      "max": 15.5,
+      "after100msStallMax": 65.5
+    },
+    "1.5": {
+      "mean": 23.25,
+      "p95": 45,
+      "max": 46.5,
+      "after100msStallMax": 196.5
+    }
+  }
+}

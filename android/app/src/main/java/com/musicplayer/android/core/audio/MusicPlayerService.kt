@@ -1,5 +1,7 @@
 package com.musicplayer.android.core.audio
 
+import com.musicplayer.android.core.lyrics.LyricsPlayback
+
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -251,8 +253,9 @@ class MusicPlayerService : MediaSessionService() {
         serviceScope.launch(Dispatchers.IO) {
             AudioCacheManager.evictSoundCloudPoisonedCache(this@MusicPlayerService)
         }
-        // C1 FIX: Pass cache DataSource DIRECTLY to constructor so caching actually works
-        val baseCacheDataSourceFactory = AudioCacheManager.buildCacheDataSourceFactory(this)
+        // The legacy purge can hold the cache monitor across disk IO. Do not wait for it in onCreate.
+        val app = applicationContext
+        val baseCacheDataSourceFactory = deferredAudioSource { AudioCacheManager.buildCacheDataSourceFactory(app) }
 
         // ResolvingDataSource: intercepts track URIs, resolves direct CDN audio streams on client,
         // and falls back gracefully to YouTube stream search if external/proxy sources fail (e.g. SoundCloud 502).
@@ -263,6 +266,7 @@ class MusicPlayerService : MediaSessionService() {
                 // 1. Перевіряємо, чи трек вже збережений офлайн у filesDir/offline_tracks
                 val rawKey = dataSpec.key ?: YouTubeExtractorService.extractVideoIdFromUri(uri)?.let { "youtube_$it" }
                 if (!rawKey.isNullOrBlank()) {
+                    LyricsPlayback.resolved(rawKey)
                     val safeFileName = rawKey.replace(Regex("[^a-zA-Z0-9_-]"), "_") + ".mp3"
                     val offlineFile = File(TrackDownloadManager.getOfflineTracksDirectory(this@MusicPlayerService), safeFileName)
                     if (offlineFile.exists() && offlineFile.length() >= 51_200L) {
@@ -349,6 +353,7 @@ class MusicPlayerService : MediaSessionService() {
                             for (candidate in searchResults) {
                                 val ytStreamUrl = YouTubeExtractorService.resolveAudioStreamUrlSync(candidate.externalId)
                                 if (!ytStreamUrl.isNullOrBlank()) {
+                                    LyricsPlayback.resolved(cleanKey, "youtube_${candidate.externalId}")
                                     Log.i("MusicPlayerService", "Resolved fallback stream for '$title': ${sanitizeUrlForLog(ytStreamUrl)}")
                                     return@Resolver dataSpec.buildUpon()
                                         .setUri(Uri.parse(ytStreamUrl))
@@ -484,6 +489,7 @@ class MusicPlayerService : MediaSessionService() {
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                    MixSession.invalidate()
                     btResumeGuard.onManualPause()
                 } else if (playWhenReady) {
                     btResumeGuard.onPlaybackStarted()
@@ -497,29 +503,20 @@ class MusicPlayerService : MediaSessionService() {
                     player.repeatMode == Player.REPEAT_MODE_OFF &&
                     sessionManager.getAutoplayEnabled()
                 ) {
-                    if (isUiAutoplayObserverActive) {
-                        serviceScope.launch(Dispatchers.Main) {
-                            delay(1500L)
-                            if (player.playbackState == Player.STATE_ENDED &&
-                                !player.hasNextMediaItem() &&
-                                player.repeatMode == Player.REPEAT_MODE_OFF &&
-                                sessionManager.getAutoplayEnabled()
-                            ) {
-                                extendQueueInService(player, advanceImmediately = true)
-                            }
-                        }
-                    } else {
+                    if (!isUiAutoplayObserverActive && MixSession.active) {
                         extendQueueInService(player, advanceImmediately = true)
                     }
                 }
             }
 
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                MixSession.invalidate()
                 sessionManager.saveShuffleMode(shuffleModeEnabled)
                 syncWidgetFromPlayer(player)
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
+                MixSession.invalidate()
                 sessionManager.saveRepeatMode(mapPlayerRepeatToApp(repeatMode))
                 syncWidgetFromPlayer(player)
             }
@@ -534,6 +531,10 @@ class MusicPlayerService : MediaSessionService() {
                 }
                 val activeId = mediaItem?.mediaId
                 if (activeId != null) {
+                    val cacheId = mediaItem.localConfiguration?.customCacheKey
+                    if (cacheId != null && cacheId.startsWith("youtube_") && cacheId != activeId)
+                        LyricsPlayback.resolved(activeId,cacheId)
+                    else if (activeId.startsWith("soundcloud_")) LyricsPlayback.resolved(activeId)
                     attemptedSoundCloudFallbackIds.retainAll(setOf(activeId))
                 }
                 // Prefetch next 3 upcoming SoundCloud items in queue
@@ -633,6 +634,7 @@ class MusicPlayerService : MediaSessionService() {
                                     .setMimeType(null)
                                     .setCustomCacheKey("youtube_$resolvedYtId")
                                     .build()
+                                LyricsPlayback.resolved(currentItem.mediaId,"youtube_$resolvedYtId")
                                 activePlayer.replaceMediaItem(index, replacement)
                                 activePlayer.seekTo(index, resumePos)
                                 activePlayer.prepare()
@@ -651,6 +653,7 @@ class MusicPlayerService : MediaSessionService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                MixSession.invalidate()
                 val currentItem = player.currentMediaItem ?: run {
                     clearBootstrapForeground(stopForegroundIfNotPlaying = true)
                     return
@@ -1090,7 +1093,7 @@ class MusicPlayerService : MediaSessionService() {
     }
 
     private fun extendQueueInService(player: Player, advanceImmediately: Boolean) {
-        if (serviceAutoplayJob?.isActive == true) return
+        if (!MixSession.active || serviceAutoplayJob?.isActive == true) return
         val currentItem = player.currentMediaItem ?: return
         val currentTrack = AudioTrack.fromMediaItem(currentItem, player.duration.coerceAtLeast(0L))
         if (currentTrack.isLiveStream) return
@@ -1101,68 +1104,40 @@ class MusicPlayerService : MediaSessionService() {
             }
         }
 
+        if (player.repeatMode != Player.REPEAT_MODE_OFF || player.hasNextMediaItem()) return
+        val token = MixSession.begin(currentTrack) ?: return
+        val sessionTracks = (MixSession.exclusions() + queueTracks).distinctBy { it.id }
+        val manager = SessionManager.getInstance(this)
         serviceAutoplayJob = serviceScope.launch {
-            val newTracks = withContext(Dispatchers.IO) {
-                val db = AppDatabase.getDatabase(this@MusicPlayerService)
-                val history = runCatching {
-                    db.playHistoryDao().getRecentHistory(25).firstOrNull().orEmpty()
-                }.getOrDefault(emptyList())
-                val existingIds = (queueTracks.map { it.id } + history.map { it.trackId } + currentTrack.id).toSet()
-                val excludedSignatures = (
-                    queueTracks.map { AutoplayService.buildTrackSignature(it.artist, it.title) } +
-                        history.map { AutoplayService.buildTrackSignature(it.artist, it.title) } +
-                        AutoplayService.buildTrackSignature(currentTrack.artist, currentTrack.title)
-                    ).filter { it.isNotBlank() }.toSet()
-
-                val online = runCatching {
+            try {
+                val candidates = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                    val history = AppDatabase.getDatabase(this@MusicPlayerService).playHistoryDao()
+                        .getRecentHistory(25).firstOrNull().orEmpty().map { it.toAudioTrack() }
+                    val existing = (sessionTracks + history).distinctBy { it.id }
                     AutoplayService.fetchSimilarTracks(
-                        currentTrack = currentTrack,
-                        existingIds = existingIds,
-                        limit = 12,
-                        excludedSignatures = excludedSignatures
+                        currentTrack = currentTrack, existingIds = existing.map { it.id }.toSet(),
+                        limit = 12, origin = MixSession.origin ?: currentTrack, existingTracks = existing
                     )
-                }.getOrDefault(emptyList())
-                if (online.isNotEmpty()) return@withContext online
-
-                val cachedDownloaded = runCatching {
-                    db.cachedTrackDao().getDownloadedTracksSync().filter { it.hasValidDownloadedFile() }
-                }.getOrDefault(emptyList())
-                val localPool = runCatching {
-                    LocalAudioScanner(this@MusicPlayerService).getLocalAudioTracks()
-                        .map { TrackDownloadManager.enrichLocalTrackWithCachedArtwork(it, cachedDownloaded).first }
-                }.getOrDefault(emptyList())
-                (cachedDownloaded.map { it.toAudioTrack() } + localPool)
-                    .distinctBy { AutoplayService.buildTrackSignature(it.artist, it.title).ifBlank { it.id } }
-                    .filterNot { candidate ->
-                        candidate.id in existingIds ||
-                            AutoplayService.buildTrackSignature(candidate.artist, candidate.title) in excludedSignatures
-                    }
-                    .shuffled()
-                    .take(12)
-            }
-
-            if (newTracks.isNotEmpty()) {
-                val existingTimelineIds = buildList(player.mediaItemCount) {
-                    for (i in 0 until player.mediaItemCount) {
-                        add(player.getMediaItemAt(i).mediaId)
-                    }
+                }.orEmpty()
+                if (!manager.getAutoplayEnabled() || player.mediaItemCount != queueTracks.size ||
+                    queueTracks.indices.any { player.getMediaItemAt(it).mediaId != queueTracks[it].id }) return@launch
+                val fresh = MixSession.accept(token, currentTrack, player.currentMediaItem?.mediaId,
+                    player.hasNextMediaItem(), player.repeatMode == Player.REPEAT_MODE_OFF, candidates, queueTracks)
+                if (fresh.isEmpty()) return@launch
+                player.addMediaItems(fresh.map { it.toMediaItem() })
+                indexPlayerMediaItems(player)
+                if (advanceImmediately && player.hasNextMediaItem()) {
+                    player.seekToNextMediaItem()
+                    player.prepare()
+                    player.play()
                 }
-                val uniqueTracks = newTracks.filterNot { candidate ->
-                    existingTimelineIds.any { existingId -> areTrackIdsEqual(existingId, candidate.id) }
-                }
-                if (uniqueTracks.isNotEmpty()) {
-                    player.addMediaItems(uniqueTracks.map { it.toMediaItem() })
-                    indexPlayerMediaItems(player)
-                    if (advanceImmediately && player.hasNextMediaItem()) {
-                        player.seekToNextMediaItem()
-                        player.prepare()
-                        player.play()
-                    }
-                } else if (!player.isPlaying) {
-                    clearBootstrapForeground(stopForegroundIfNotPlaying = true)
-                }
-            } else if (!player.isPlaying) {
-                clearBootstrapForeground(stopForegroundIfNotPlaying = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                android.util.Log.w("Autoplay", "Unable to extend background mix")
+            } finally {
+                MixSession.finish(token)
+                if (!player.isPlaying) clearBootstrapForeground(stopForegroundIfNotPlaying = true)
             }
         }
     }
@@ -1207,9 +1182,11 @@ class MusicPlayerService : MediaSessionService() {
             }
 
             if (p.mediaItemCount == 0) {
+                val version = MixSession.queueVersion
                 val (tracks, startIndex, startPosMs) = withContext(Dispatchers.IO) {
                     loadColdStartWidgetQueue()
                 }
+                if (p.mediaItemCount != 0 || version != MixSession.queueVersion) return@launch
                 if (tracks.isEmpty()) {
                     clearBootstrapForeground(stopForegroundIfNotPlaying = true)
                     return@launch
@@ -1220,12 +1197,14 @@ class MusicPlayerService : MediaSessionService() {
                 p.setMediaItems(tracks.map { it.toMediaItem() }, safeIndex, safePos)
                 indexPlayerMediaItems(p)
                 p.prepare()
-                if (action == ACTION_WIDGET_NEXT && p.hasNextMediaItem()) {
-                    p.seekToNextMediaItem()
-                } else if (action == ACTION_WIDGET_PREV && p.hasPreviousMediaItem()) {
-                    p.seekToPreviousMediaItem()
+                when (action) {
+                    ACTION_WIDGET_NEXT -> if (!QueueTransport.next(p)) clearBootstrapForeground(stopForegroundIfNotPlaying = true)
+                    ACTION_WIDGET_PREV -> {
+                        if (p.hasPreviousMediaItem()) p.seekToPreviousMediaItem()
+                        p.play()
+                    }
+                    else -> p.play()
                 }
-                p.play()
                 syncWidgetFromPlayer(p)
                 return@launch
             }
@@ -1242,31 +1221,12 @@ class MusicPlayerService : MediaSessionService() {
                 }
                 ACTION_WIDGET_NEXT -> {
                     when {
-                        p.hasNextMediaItem() -> {
-                            p.seekToNextMediaItem()
-                            p.play()
-                        }
-                        p.repeatMode == Player.REPEAT_MODE_ALL && p.mediaItemCount > 0 -> {
-                            p.seekTo(0, 0L)
-                            p.play()
-                        }
-                        sessionManager.getAutoplayEnabled() -> extendQueueInService(p, advanceImmediately = true)
+                        QueueTransport.next(p) -> Unit
+                        MixSession.active && sessionManager.getAutoplayEnabled() && p.repeatMode == Player.REPEAT_MODE_OFF -> extendQueueInService(p, advanceImmediately = true)
                         !p.isPlaying -> clearBootstrapForeground(stopForegroundIfNotPlaying = true)
                     }
                 }
-                ACTION_WIDGET_PREV -> {
-                    when {
-                        p.currentPosition > 3_500L -> p.seekTo(0L)
-                        p.hasPreviousMediaItem() -> {
-                            p.seekToPreviousMediaItem()
-                            p.play()
-                        }
-                        else -> {
-                            p.seekTo(0L)
-                            p.play()
-                        }
-                    }
-                }
+                ACTION_WIDGET_PREV -> QueueTransport.previous(p)
             }
         }
     }
@@ -1377,6 +1337,7 @@ class MusicPlayerService : MediaSessionService() {
     override fun onDestroy() {
         activeInstance = null
         inFlightFallbackIds.clear()
+        LyricsPlayback.clear()
         stopWidgetProgressLoop()
         widgetSyncJob?.cancel()
         widgetSyncJob = null

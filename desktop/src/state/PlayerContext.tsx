@@ -20,7 +20,7 @@ import {
   searchYouTube,
 } from '../api/musicApi';
 import { getServerUrl, loadAuthSession, onAuthExpired, saveAuthSession } from '../api/client';
-import { fetchLyrics } from '../api/lyricsApi';
+import { approveLyrics, manuallyConfirmed, localLyrics, lyricsKey, saveText, storedText } from '../api/lyricsApi';
 import { audioEngine } from '../audio/audioEngine';
 import {
   getIslandHostHealth,
@@ -54,7 +54,7 @@ import {
   buildTrackSignature,
   fetchSimilarAndAutoplayTracks,
 } from '../utils/musicDiscovery';
-import { filterAutoplayTracksAgainstExisting } from '../utils/playbackQueue';
+import { buildSearchPlaybackQueue, filterAutoplayTracksAgainstExisting } from '../utils/playbackQueue';
 import { fetchSimilarHomeRecommendations, homeFeedQueryPlan, selectHomeRecommendationSongs } from '../utils/homeRecommendations';
 
 export const EQ_PRESETS: Record<string, number[]> = {
@@ -105,6 +105,17 @@ function savePlaybackPosition(uid: string | null, sec: number) {
   }
 }
 
+// The player cursor and queue actions use uid. A second occurrence would resolve
+// to the first index and turn a finite list into an accidental loop.
+function uniqueQueue(items: UnifiedTrack[]) {
+  const ids = new Set<string>();
+  return items.filter(item => {
+    if (ids.has(item.uid)) return false;
+    ids.add(item.uid);
+    return true;
+  });
+}
+
 interface PersistedState {
   bgHex: string;
   accentHex: string;
@@ -129,6 +140,7 @@ interface PersistedState {
   lastTrack: UnifiedTrack | null;
   lastPositionSec: number;
   savedQueue: UnifiedTrack[];
+  savedCycle: string[];
   toggleIslandBind: string;
 }
 
@@ -178,7 +190,8 @@ function loadPersisted(): PersistedState {
         autoplayEnabled: typeof p.autoplayEnabled === 'boolean' ? p.autoplayEnabled : true,
         lastTrack,
         lastPositionSec: separatePos > 0 ? separatePos : fallbackPos,
-        savedQueue: Array.isArray(p.savedQueue) ? p.savedQueue.filter(isSyncableRemoteTrack).slice(0, 40) : [],
+        savedCycle: Array.isArray(p.savedCycle) ? p.savedCycle : [],
+        savedQueue: Array.isArray(p.savedQueue) ? uniqueQueue(p.savedQueue.filter(isSyncableRemoteTrack)).slice(0, 40) : [],
         toggleIslandBind: migratedBind,
       };
     }
@@ -209,6 +222,7 @@ function loadPersisted(): PersistedState {
     lastTrack: null,
     lastPositionSec: 0,
     savedQueue: [],
+    savedCycle: [],
     toggleIslandBind: DEFAULT_TOGGLE_ISLAND_BIND,
   };
 }
@@ -252,8 +266,8 @@ export interface PlayerContextValue {
   autoplayEnabled: boolean;
   toggleAutoplay: () => void;
   autoplayLoading: boolean;
-  playTrack: (track: UnifiedTrack, listContext?: UnifiedTrack[]) => Promise<void>;
-  playQueueList: (tracks: UnifiedTrack[], label?: string) => Promise<void>;
+  playTrack: (track: UnifiedTrack, listContext?: UnifiedTrack[], startAtSec?: number, continuous?: boolean) => Promise<void>;
+  playQueueList: (tracks: UnifiedTrack[], label?: string, continuous?: boolean) => Promise<void>;
   togglePlay: () => void;
   nextTrack: () => void;
   prevTrack: () => void;
@@ -293,6 +307,10 @@ export interface PlayerContextValue {
   lyrics: LrcLine[];
   lyricsSynced: boolean;
   lyricsLoading: boolean;
+  confirmLyrics: () => boolean;
+  importLyrics: (raw:string)=>boolean;
+  lyricRaw: string | null;
+  lyricsVerified: boolean;
   stageLyrics: boolean;
   setStageLyrics: (v: boolean) => void;
   mediaTab: MediaTab;
@@ -420,10 +438,24 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const similarCacheRef = useRef(new Map<string, UnifiedTrack[]>());
   const homeFeedIdxRef = useRef(0);
   const homeFeedRequestRef = useRef(0);
-  const playedUidsRef = useRef<string[]>([]);
-  const playedSignaturesRef = useRef<string[]>([]);
   const playedTracksRef = useRef<UnifiedTrack[]>([]);
-  const autoplayInFlightRef = useRef(false);
+  const continuousRef = useRef(false);
+  const cycle = useRef(new Set(initial.savedCycle));
+  const shuffleHistory = useRef<string[]>([]);
+  const pendingMix = useRef<AbortController | null>(null);
+  const cancelMix = useCallback(() => {
+    pendingMix.current?.abort();
+    pendingMix.current = null;
+    setAutoplayLoading(false);
+  }, []);
+
+  const startQueue = useCallback((continuous: boolean) => {
+    cancelMix();
+    continuousRef.current = continuous;
+    cycle.current.clear();
+    shuffleHistory.current = [];
+    playedTracksRef.current = [];
+  }, [cancelMix]);
   const inFlightLikesRef = useRef(new Set<string>());
   const inFlightRadiosRef = useRef(new Set<string>());
   const localTracksRef = useRef<UnifiedTrack[]>([]);
@@ -444,9 +476,72 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   playlistsRef.current = playlists;
   const [searchHistory, setSearchHistory] = useState<string[]>(initial.searchHistory);
 
-  const [lyrics, setLyrics] = useState<LrcLine[]>([]);
-  const [lyricsSynced, setLyricsSynced] = useState(false);
-  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const lyricKey = lyricsKey(currentTrack);
+  const [lyricRevision, setLyricRevision] = useState(0);
+  const [confirmedLyrics, setConfirmedLyrics] = useState<{key:string,raw:string} | null>(null);
+  const lyricRaw = useMemo(() => {
+    try {
+      return currentTrack && lyricKey ? storedText(currentTrack,duration,localStorage) : null;
+    } catch { return null; }
+  }, [lyricKey, lyricRevision, duration]);
+  const storedLyrics = useMemo(() => currentTrack && lyricRaw
+    ? localLyrics(lyricRaw,currentTrack,duration) : null, [lyricRaw,lyricKey,duration]);
+  const lyrics = useMemo(() => storedLyrics?.lines ?? [], [storedLyrics]);
+  const lyricsSynced = !!storedLyrics?.synced;
+  const lyricsLoading = false;
+  // A preview is valid for exactly one recording selection and import revision.
+  const preview = useMemo(() => lyricRaw && storedLyrics ? {key:lyricKey,raw:lyricRaw} : null,
+    [lyricKey,lyricRaw,!!storedLyrics,lyricRevision,currentTrack]);
+  const currentPreview = useRef(preview);
+  currentPreview.current = preview;
+  const lyricsVerified = manuallyConfirmed(preview,confirmedLyrics);
+  const confirmLyrics = useCallback(() => {
+    const track = currentTrackRef.current;
+    if (!preview || currentPreview.current !== preview || !track || lyricsKey(track)!==preview.key) return false;
+    try {
+      const approval = approveLyrics(preview,currentPreview.current,lyricsKey(track),storedText(track,duration,localStorage));
+      if (!approval) {
+        setLyricRevision(v=>v+1);
+        return false;
+      }
+      setConfirmedLyrics(approval);
+      return true;
+    } catch { return false; }
+  }, [preview,duration]);
+  useEffect(()=>{
+    const changed = (e: StorageEvent) => {
+      if (!e.key || e.key===lyricKey || e.key.startsWith('localLyrics.v1.')) {
+        currentPreview.current = null;
+        setConfirmedLyrics(null);
+        setLyricRevision(v=>v+1);
+      }
+    };
+    window.addEventListener('storage',changed);
+    return ()=>window.removeEventListener('storage',changed);
+  },[lyricKey]);
+  const currentRevision = useRef(lyricRevision);
+  currentRevision.current = lyricRevision;
+  const importLyrics = useCallback((raw: string) => {
+    if (lyricRevision!==currentRevision.current || !currentTrack || lyricKey!==lyricsKey(currentTrackRef.current)) return false;
+    try {
+      if(!saveText(currentTrack,duration,raw,localStorage)) return false;
+      currentPreview.current = null;
+      setConfirmedLyrics(null);
+      setLyricRevision(v=>v+1);
+      return true;
+    } catch { return false; }
+  }, [lyricKey, currentTrack, duration, lyricRevision]);
+  useEffect(()=>{
+    if(!lyricRaw) setConfirmedLyrics(null);
+    else if(duration>0 && lyricKey && lyricsVerified){
+      // Bind an early manual import to its first resolved duration.
+      try {
+        const item=localStorage.getItem(lyricKey);
+        if(item && !JSON.parse(item).ms && JSON.parse(item).raw===lyricRaw)
+          localStorage.setItem(lyricKey, JSON.stringify({raw:lyricRaw,ms:Math.round(duration*1000)}));
+      } catch { /* The original binding is retained. */ }
+    }
+  },[lyricKey,lyricRaw,duration,lyricsVerified]);
   const [stageLyrics, setStageLyrics] = useState(false);
 
   const [eqEnabled, setEqEnabled] = useState(initial.eqEnabled);
@@ -489,6 +584,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Persist library/settings ONLY when they actually change (no 250ms/5s full-library JSON churn)
   useEffect(() => {
+    const remoteQueue = queue.filter(isSyncableRemoteTrack);
+    const start = Math.max(0, remoteQueue.findIndex(t => t.uid === currentTrack?.uid) - 20);
+    const savedQueue = remoteQueue.slice(start, start + 40);
     const data: PersistedState = {
       bgHex,
       accentHex,
@@ -515,7 +613,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       autoplayEnabled,
       lastTrack: currentTrack && currentTrack.source !== 'local' ? currentTrack : null,
       lastPositionSec: 0,
-      savedQueue: queue.filter(isSyncableRemoteTrack).slice(0, 40),
+      savedQueue,
+      savedCycle: savedQueue.filter(t => cycle.current.has(t.uid)).map(t => t.uid),
       toggleIslandBind,
     };
     try {
@@ -697,23 +796,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [history, historyIdx]);
 
   const recordPlayedTrack = useCallback((track: UnifiedTrack) => {
-    const uids = playedUidsRef.current;
-    if (!uids.includes(track.uid)) {
-      uids.push(track.uid);
-      if (uids.length > 300) uids.splice(0, uids.length - 300);
-    }
-    const sig = buildTrackSignature(track.artist, track.title);
-    if (sig) {
-      const sigs = playedSignaturesRef.current;
-      if (!sigs.includes(sig)) {
-        sigs.push(sig);
-        if (sigs.length > 300) sigs.splice(0, sigs.length - 300);
-      }
-    }
+    cycle.current.add(track.uid);
     const playedTracks = playedTracksRef.current;
     if (!playedTracks.some((t) => t.uid === track.uid)) {
       playedTracks.push(track);
-      if (playedTracks.length > 120) playedTracks.splice(0, playedTracks.length - 120);
     }
   }, []);
 
@@ -722,8 +808,16 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   const playTrack = useCallback(
-    async (track: UnifiedTrack, listContext?: UnifiedTrack[], startAtSec = 0) => {
+    async (track: UnifiedTrack, listContext?: UnifiedTrack[], startAtSec = 0, continuous = false) => {
+      cancelMix();
+      if (listContext && (continuous || listContext !== queueRef.current)) {
+        startQueue(continuous);
+        if (continuous) listContext = buildSearchPlaybackQueue(listContext, track);
+      }
       resumeSecRef.current = 0;
+      currentPreview.current = null;
+      setLyricRevision(v=>v+1);
+      setConfirmedLyrics(null);
       setCurrentTrack(track);
       setCurrentTime(startAtSec);
       setDuration(track.durationMs > 0 ? track.durationMs / 1000 : 0);
@@ -737,7 +831,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const pendingUserQueued = prev.filter(
             (x, i) => x.isUserQueued && x.uid !== track.uid && (prevCurIdx === -1 ? true : i > prevCurIdx),
           );
-          const cleanedContext = listContext.map((x) =>
+          const cleanedContext = uniqueQueue(listContext).map((x) =>
             x.uid === track.uid ? { ...x, isUserQueued: false } : x,
           );
           if (!pendingUserQueued.length) {
@@ -759,16 +853,21 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       await audioEngine.loadAndPlay(track, getServerUrl(), startAtSec);
     },
-    [pushRecent, recordPlayedTrack],
+    [pushRecent, recordPlayedTrack, cancelMix, startQueue],
   );
 
   const playQueueList = useCallback(
-    async (tracks: UnifiedTrack[], label?: string) => {
+    async (tracks: UnifiedTrack[], label?: string, continuous = false) => {
       if (!tracks.length) return;
+      startQueue(continuous);
+      if (continuous) tracks = buildSearchPlaybackQueue(tracks, tracks[0]);
       resumeSecRef.current = 0;
-      const cleaned = tracks.map((t) => ({ ...t, isUserQueued: false }));
+      const cleaned = uniqueQueue(tracks).map((t) => ({ ...t, isUserQueued: false }));
       setQueue(cleaned);
       if (label) showToast(`Запущено: ${label} (${cleaned.length})`);
+      currentPreview.current = null;
+      setLyricRevision(v=>v+1);
+      setConfirmedLyrics(null);
       setCurrentTrack(cleaned[0]);
       setCurrentTime(0);
       setDuration(cleaned[0].durationMs > 0 ? cleaned[0].durationMs / 1000 : 0);
@@ -776,93 +875,63 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       pushRecent(cleaned[0]);
       await audioEngine.loadAndPlay(cleaned[0], getServerUrl(), 0);
     },
-    [pushRecent, recordPlayedTrack, showToast],
+    [pushRecent, recordPlayedTrack, showToast, startQueue],
   );
 
-  const extendQueueWithAutoplay = useCallback(
-    async (seedTrack: UnifiedTrack, playFirstNew = false): Promise<UnifiedTrack[]> => {
-      if (autoplayInFlightRef.current) return [];
-      if (seedTrack.source === 'radio' || seedTrack.source === 'local') return [];
-      autoplayInFlightRef.current = true;
-      setAutoplayLoading(true);
-      try {
-        const currentQ = queueRef.current;
-        const excludedUids = new Set<string>([
-          ...currentQ.map((t) => t.uid),
-          ...playedUidsRef.current,
-          seedTrack.uid,
-        ]);
-        const excludedSignatures = new Set<string>(playedSignaturesRef.current);
-        for (const t of currentQ) {
-          const sig = buildTrackSignature(t.artist, t.title);
-          if (sig) excludedSignatures.add(sig);
-        }
-        const seedSig = buildTrackSignature(seedTrack.artist, seedTrack.title);
-        if (seedSig) excludedSignatures.add(seedSig);
-
-        const fresh = await fetchSimilarAndAutoplayTracks(
-          seedTrack,
-          excludedUids,
-          excludedSignatures,
-          18,
-          [...currentQ, ...playedTracksRef.current, seedTrack],
-        );
-
-        let added = fresh;
-        // If all strict candidates were already played, relax session history (still exclude current queue)
-        if (added.length === 0) {
-          const queueOnlyUids = new Set<string>([...currentQ.map((t) => t.uid), seedTrack.uid]);
-          const queueOnlySigs = new Set<string>();
-          for (const t of currentQ) {
-            const sig = buildTrackSignature(t.artist, t.title);
-            if (sig) queueOnlySigs.add(sig);
-          }
-          added = await fetchSimilarAndAutoplayTracks(
-            seedTrack,
-            queueOnlyUids,
-            queueOnlySigs,
-            18,
-            [...currentQ, seedTrack],
-          );
-        }
-
-        if (added.length > 0) {
-          const liveQueue = queueRef.current;
-          const uniqueNew = filterAutoplayTracksAgainstExisting(added, [...liveQueue, seedTrack]);
-          if (uniqueNew.length > 0) {
-            const nextQueue = [...liveQueue, ...uniqueNew];
-            setQueue(nextQueue);
-            if (playFirstNew) {
-              await playTrack(uniqueNew[0], nextQueue);
-            }
-            return uniqueNew;
-          }
-        }
-        return [];
-      } catch {
-        return [];
-      } finally {
-        autoplayInFlightRef.current = false;
-        setAutoplayLoading(false);
+  // Refill only at the actual boundary. A repeated Next/ended event joins the same request.
+  const extendQueueWithAutoplay = useCallback(async (seed: UnifiedTrack) => {
+    if (pendingMix.current) return;
+    const request = new AbortController();
+    pendingMix.current = request;
+    const original = queueRef.current;
+    const excluded = [...original, ...playedTracksRef.current, ...recentTracksRef.current, seed];
+    setAutoplayLoading(true);
+    const timer = window.setTimeout(() => request.abort(), 15000);
+    try {
+      const candidates = await Promise.race([
+        fetchSimilarAndAutoplayTracks(seed, new Set(excluded.map(t => t.uid)),
+          new Set(excluded.map(t => buildTrackSignature(t.artist, t.title)).filter(Boolean)), 18, excluded, request.signal, playedTracksRef.current[0] ?? seed),
+        new Promise<UnifiedTrack[]>(resolve => request.signal.addEventListener('abort', () => resolve([]))),
+      ]);
+      if (request.signal.aborted || pendingMix.current !== request || queueRef.current !== original ||
+          currentTrackRef.current?.uid !== seed.uid) return;
+      const fresh = filterAutoplayTracksAgainstExisting(candidates, excluded);
+      if (fresh.length) {
+        if (shuffle) shuffleHistory.current.push(seed.uid);
+        setQueue([...original, ...fresh]);
+        await playTrack(fresh[0]);
       }
-    },
-    [playTrack],
-  );
+    } catch {
+      // Exhaustion or a failed page ends this mix. Never relax the exclusions.
+    } finally {
+      window.clearTimeout(timer);
+      if (pendingMix.current === request) {
+        pendingMix.current = null;
+        setAutoplayLoading(false);
+        if (currentTrackRef.current?.uid === seed.uid && queueRef.current === original) {
+          audioEngine.pause();
+          setIsPlaying(false);
+        }
+      }
+    }
+  }, [playTrack, shuffle]);
 
   const togglePlay = useCallback(() => {
+    cancelMix();
     if (!currentTrack && featuredTracks.length > 0) {
-      void playTrack(featuredTracks[0], featuredTracks);
+      void playTrack(featuredTracks[0], featuredTracks, 0, true);
       return;
     }
     if (currentTrack && !audioEngine.hasSource()) {
       const startAt = resumeSecRef.current > 0 ? resumeSecRef.current : 0;
-      void playTrack(currentTrack, queue.length > 0 ? queue : featuredTracks, startAt);
+      void playTrack(currentTrack, queue.length > 0 ? queue : [currentTrack], startAt);
       return;
     }
     void audioEngine.togglePlay();
   }, [currentTrack, featuredTracks, queue, playTrack]);
 
   const seek = useCallback((sec: number) => {
+    cancelMix();
     if (!audioEngine.hasSource()) {
       resumeSecRef.current = sec;
       setCurrentTime(sec);
@@ -874,66 +943,59 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   const nextTrack = useCallback(() => {
-    const pool = queue.length > 0 ? queue : featuredTracks;
-    if (!pool.length) return;
-    if (shuffle && pool.length > 1) {
-      const playedSet = new Set(playedUidsRef.current);
-      const unplayed = pool.filter((t) => t.uid !== currentTrack?.uid && !playedSet.has(t.uid));
-      if (
-        unplayed.length <= 1 &&
-        autoplayEnabled &&
-        repeatMode === 'off' &&
-        currentTrack &&
-        currentTrack.source !== 'radio' &&
-        currentTrack.source !== 'local'
-      ) {
-        if (unplayed.length === 1) {
-          void playTrack(unplayed[0], pool);
-          void extendQueueWithAutoplay(unplayed[0], false);
-          return;
-        }
-        void extendQueueWithAutoplay(currentTrack, true);
-        return;
-      }
-      const candidates = unplayed.length > 0 ? unplayed : pool.filter((t) => t.uid !== currentTrack?.uid);
-      const pick = candidates[Math.floor(Math.random() * candidates.length)] || pool[0];
-      void playTrack(pick, pool);
+    if (!currentTrack || !queue.length) { setIsPlaying(false); return; }
+    const idx = queue.findIndex(t => t.uid === currentTrack.uid);
+    if (idx < 0) {
+      setIsPlaying(false);
       return;
     }
-    const idx = pool.findIndex((t) => t.uid === currentTrack?.uid);
-    if (idx >= pool.length - 1) {
-      if (
-        repeatMode === 'off' &&
-        autoplayEnabled &&
-        currentTrack &&
-        currentTrack.source !== 'radio' &&
-        currentTrack.source !== 'local'
-      ) {
-        void extendQueueWithAutoplay(currentTrack, true);
-        return;
+    cycle.current.add(currentTrack.uid);
+    let next: UnifiedTrack | undefined;
+    if (shuffle) {
+      let candidates = queue.filter(t => !cycle.current.has(t.uid));
+      if (!candidates.length && repeatMode === 'all') {
+        cycle.current.clear();
+        candidates = queue.filter(t => t.uid !== currentTrack.uid);
+        if (!candidates.length) candidates = [currentTrack];
       }
-      if (repeatMode === 'off') {
-        setIsPlaying(false);
-        return;
-      }
+      next = candidates[Math.floor(Math.random() * candidates.length)];
+      if (next) shuffleHistory.current.push(currentTrack.uid);
+    } else {
+      next = queue[idx + 1] ?? (repeatMode === 'all' ? queue[0] : undefined);
     }
-    const next = pool[(idx + 1) % pool.length];
-    void playTrack(next, pool);
-  }, [queue, featuredTracks, shuffle, currentTrack, autoplayEnabled, repeatMode, playTrack, extendQueueWithAutoplay]);
+    if (next) {
+      void playTrack(next);
+    } else if (repeatMode === 'off' && continuousRef.current && autoplayEnabled &&
+               currentTrack.source !== 'radio' && currentTrack.source !== 'local') {
+      void extendQueueWithAutoplay(currentTrack);
+    } else {
+      audioEngine.pause();
+      setIsPlaying(false);
+    }
+  }, [queue, shuffle, currentTrack, autoplayEnabled, repeatMode, playTrack, extendQueueWithAutoplay]);
 
   const prevTrack = useCallback(() => {
     if (currentTimeRef.current > 3 && currentTrack?.source !== 'radio') {
       seek(0);
       return;
     }
-    const pool = queue.length > 0 ? queue : featuredTracks;
-    if (!pool.length) return;
-    const idx = pool.findIndex((t) => t.uid === currentTrack?.uid);
-    const prev = pool[(idx - 1 + pool.length) % pool.length];
-    void playTrack(prev, pool);
-  }, [queue, featuredTracks, currentTrack, playTrack, seek]);
+    if (shuffle) {
+      while (shuffleHistory.current.length) {
+        const uid = shuffleHistory.current.pop();
+        const previous = queue.find(t => t.uid === uid);
+        if (previous) return void playTrack(previous);
+      }
+      seek(0);
+      return;
+    }
+    const idx = queue.findIndex(t => t.uid === currentTrack?.uid);
+    const previous = queue[idx - 1] ?? (repeatMode === 'all' ? queue[queue.length - 1] : undefined);
+    if (previous) void playTrack(previous);
+    else seek(0);
+  }, [queue, currentTrack, shuffle, repeatMode, playTrack, seek]);
 
   const cycleRepeatMode = useCallback(() => {
+    cancelMix();
     setRepeatMode((prev) => {
       const next: RepeatMode = prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off';
       showToast(
@@ -944,6 +1006,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [showToast]);
 
   const toggleAutoplay = useCallback(() => {
+    cancelMix();
     setAutoplayEnabled((prev) => {
       const next = !prev;
       showToast(next ? 'Автопідбір треків увімкнено' : 'Автопідбір треків вимкнено');
@@ -957,20 +1020,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setCurrentTime(0);
       void audioEngine.playFromStart();
       return;
-    }
-    const pool = queue.length > 0 ? queue : featuredTracks;
-    if (repeatMode === 'off' && !shuffle && pool.length > 0) {
-      const idx = pool.findIndex((t) => t.uid === currentTrack?.uid);
-      if (idx >= pool.length - 1) {
-        if (autoplayEnabled && currentTrack && currentTrack.source !== 'radio' && currentTrack.source !== 'local') {
-          void extendQueueWithAutoplay(currentTrack, true).then((added) => {
-            if (added.length === 0) setIsPlaying(false);
-          });
-          return;
-        }
-        setIsPlaying(false);
-        return;
-      }
     }
     nextTrack();
   };
@@ -986,8 +1035,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setIsPlaying(playing);
         setIsBuffering(buffering);
       },
-      onError: (msg) => showToast(msg),
+      onError: (msg) => { cancelMix(); showToast(msg); },
     });
+    return () => { pendingMix.current?.abort(); pendingMix.current = null; };
   }, [showToast]);
 
   // Proactive initial YouTube prefetch so first click starts instantly
@@ -1008,7 +1058,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     if (!currentTrack || queue.length <= 1) return;
     const idx = queue.findIndex((t) => t.uid === currentTrack.uid);
-    const upcoming = idx >= 0 ? queue[(idx + 1) % queue.length] : queue[0];
+    const upcoming = idx >= 0 ? queue[idx + 1] : undefined;
     if (upcoming && upcoming.uid !== currentTrack.uid && upcoming.source === 'youtube') {
       const nearEnd = duration > 30 && duration - currentTime <= 25;
       if (isPlaying || nearEnd) {
@@ -1016,41 +1066,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     }
   }, [currentTrack?.uid, queue, isPlaying, duration > 0 && duration - currentTime <= 25]);
-
-  // Fetch LRCLIB lyrics when track changes
-  useEffect(() => {
-    if (!currentTrack || currentTrack.source === 'radio') {
-      setLyrics([]);
-      setLyricsSynced(false);
-      setLyricsLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setLyricsLoading(true);
-    fetchLyrics(currentTrack.title, currentTrack.artist).then((result) => {
-      if (!cancelled) {
-        setLyrics(result.lines);
-        setLyricsSynced(result.synced);
-        setLyricsLoading(false);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [currentTrack?.uid]);
-
-  // Proactive infinite autoplay: when <= 2 tracks remain after current, fetch fresh similar tracks
-  useEffect(() => {
-    if (!autoplayEnabled || repeatMode !== 'off') return;
-    if (!currentTrack || currentTrack.source === 'radio' || currentTrack.source === 'local') return;
-    if (queue.length === 0) return;
-    const idx = queue.findIndex((t) => t.uid === currentTrack.uid);
-    if (idx === -1) return;
-    const remaining = queue.length - 1 - idx;
-    if (remaining <= 2) {
-      void extendQueueWithAutoplay(currentTrack, false);
-    }
-  }, [autoplayEnabled, repeatMode, currentTrack?.uid, queue.length, extendQueueWithAutoplay]);
 
   // Home similarity is deliberately separate from autoplay candidate selection:
   // never query the exact seed title or mix stations/generic feed rows into this list.
@@ -1268,6 +1283,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } else if (action === 'setVolume' && typeof value === 'number') {
         h.setVolume(value);
       } else if (action === 'pauseOther') {
+        cancelMix();
         audioEngine.pause();
       } else if (action === 'hide') {
         setIslandVisible(false);
@@ -1338,7 +1354,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     };
     safeSet('play', () => togglePlay());
-    safeSet('pause', () => audioEngine.pause());
+    safeSet('pause', () => { cancelMix(); audioEngine.pause(); });
     safeSet('previoustrack', () => prevTrack());
     safeSet('nexttrack', () => nextTrack());
     safeSet('seekto', (details) => {
@@ -1568,16 +1584,26 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const addLocalFiles = useCallback(
-    (files: FileList | File[]) => {
+    async (files: FileList | File[]) => {
       const added: UnifiedTrack[] = [];
       for (const file of Array.from(files)) {
         const isAudioMime = Boolean(file.type && file.type.startsWith('audio/'));
         const isAudioExt = LOCAL_AUDIO_EXT_RE.test(file.name);
         if (!isAudioMime && !isAudioExt) continue;
+        // No upload. Hash only bytes of files the user explicitly selected, in bounded slices.
+        let fingerprint = String(file.lastModified);
+        if(file.size && globalThis.crypto?.subtle) {
+          try {
+            const bytes = file.size <= 8*1024*1024 ? file :
+              new Blob([file.slice(0,65536),file.slice(-65536)]);
+            const hash = await crypto.subtle.digest('SHA-256',await bytes.arrayBuffer());
+            fingerprint = Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+          } catch { /* lastModified and explicit confirmation remain available */ }
+        }
         const blobUrl = URL.createObjectURL(file);
         const { title, artist } = parseLocalFilename(file.name);
         added.push({
-          uid: `local:${file.name}:${file.size}`,
+          uid: `local:${file.name}:${file.size}:${fingerprint}`,
           source: 'local',
           externalId: `${file.name}:${file.size}`,
           title,
@@ -1773,6 +1799,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const playNext = useCallback(
     (track: UnifiedTrack) => {
+      cancelMix();
       const tagged: UnifiedTrack = { ...track, isUserQueued: true };
       setQueue((prev) => {
         const filtered = prev.filter((t) => t.uid !== track.uid);
@@ -1787,6 +1814,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const addToQueue = useCallback(
     (track: UnifiedTrack) => {
+      cancelMix();
       setQueue((prev) => {
         if (prev.some((t) => t.uid === track.uid)) {
           showToast('Трек уже в черзі');
@@ -1800,10 +1828,12 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const removeFromQueue = useCallback((uid: string) => {
+    cancelMix();
     setQueue((prev) => prev.filter((t) => t.uid !== uid));
   }, []);
 
   const moveQueueItem = useCallback((fromIndex: number, toIndex: number) => {
+    cancelMix();
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
     setQueue((prev) => {
       if (fromIndex >= prev.length || toIndex >= prev.length) return prev;
@@ -1822,6 +1852,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const clearQueue = useCallback(() => {
+    cancelMix();
+    continuousRef.current = false;
     setQueue(currentTrack ? [currentTrack] : []);
     showToast('Чергу очищено');
   }, [currentTrack, showToast]);
@@ -1907,7 +1939,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setSearchHistory((prev) => prev.filter((x) => x !== q));
   }, []);
 
-  const toggleShuffle = useCallback(() => setShuffle((s) => !s), []);
+  const toggleShuffle = useCallback(() => {
+    cancelMix();
+    shuffleHistory.current = [];
+    setShuffle(s => !s);
+  }, [cancelMix]);
   const clearRecent = useCallback(() => setRecentTracks([]), []);
   const clearSearchHistory = useCallback(() => setSearchHistory([]), []);
   const resetTheme = useCallback(() => {
@@ -1996,6 +2032,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       lyrics,
       lyricsSynced,
       lyricsLoading,
+      importLyrics, confirmLyrics, lyricRaw, lyricsVerified,
       stageLyrics,
       setStageLyrics,
       mediaTab,
@@ -2109,6 +2146,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       lyrics,
       lyricsSynced,
       lyricsLoading,
+      importLyrics, confirmLyrics, lyricRaw, lyricsVerified,
       stageLyrics,
       mediaTab,
       eqEnabled,

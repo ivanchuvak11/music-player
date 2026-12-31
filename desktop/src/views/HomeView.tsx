@@ -1,3 +1,4 @@
+import { sequenceMix } from '../utils/mixSequence';
 import React, { useMemo, useRef, useState } from 'react';
 import { AppIcon, IconChevronDown, IconChevronUp, IconClose, IconPause, IconPlay, IconRefresh, IconShuffle, type AppIconId } from '../components/AppIcons';
 import { HomeCharts } from '../components/HomeCharts';
@@ -61,6 +62,10 @@ export const HomeView: React.FC = () => {
 
   const [sourceFilter, setSourceFilter] = useState<'all' | TrackSource>('all');
   const [showAllSimilar, setShowAllSimilar] = useState(false);
+  const personalMix = useMemo(() => {
+    const [first, ...rest] = featuredTracks;
+    return first ? [first, ...sequenceMix(rest, first, first, false, rest.length)] : [];
+  }, [featuredTracks]);
   const [discoveryMode, setDiscoveryMode] = useState<DiscoveryMode>(lastDiscoveryMode);
   const [cardMenuUid, setCardMenuUid] = useState<string | null>(null);
 
@@ -132,7 +137,7 @@ export const HomeView: React.FC = () => {
     try {
       const tracks = await fetchCollection(col, false);
       if (tracks.length > 0) {
-        await playQueueList(tracks, col.title);
+        await playQueueList(tracks, col.title, true);
       } else {
         showToast('Не знайдено треків для цієї добірки.');
       }
@@ -188,7 +193,7 @@ export const HomeView: React.FC = () => {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button
             className="cta-primary"
-            onClick={() => void playQueueList(featuredTracks, 'Персональний мікс')}
+            onClick={() => void playQueueList(personalMix, 'Персональний мікс', true)}
             disabled={!featuredTracks.length}
           >
             <IconPlay size={15} />
@@ -204,7 +209,7 @@ export const HomeView: React.FC = () => {
           <h2 id="home-recommendations-title">Рекомендації</h2>
           <button
             style={{ fontSize: 13, fontWeight: 700, color: 'var(--accent)' }}
-            onClick={() => void playQueueList(featuredTracks, 'Рекомендації')}
+            onClick={() => void playQueueList(featuredTracks, 'Рекомендації', true)}
             disabled={!featuredTracks.length}
           >
             ▶ Слухати все ({featuredTracks.length})
@@ -239,7 +244,7 @@ export const HomeView: React.FC = () => {
                   type="button"
                   className="home-featured-main"
                   aria-label={`${currentTrack?.uid === item.uid && isPlaying ? 'Призупинити' : 'Слухати'} ${item.title} — ${item.artist}`}
-                  onClick={() => (currentTrack?.uid === item.uid ? togglePlay() : void playTrack(item, featuredTracks))}
+                  onClick={() => (currentTrack?.uid === item.uid ? togglePlay() : void playTrack(item, featuredTracks, 0, true))}
                 >
                   <span className="art-box">
                     <CoverImage src={item.artworkUrl} title={item.title} source={item.source} />
@@ -407,7 +412,7 @@ export const HomeView: React.FC = () => {
                 type="button"
                 className="cta-primary"
                 disabled={collectionLoading || collectionTracks.length === 0}
-                onClick={() => void playQueueList(collectionTracks, activeCollection.title)}
+                onClick={() => void playQueueList(collectionTracks, activeCollection.title, true)}
               >
                 <IconPlay size={15} />
                 <span>Грати все</span>
@@ -416,7 +421,7 @@ export const HomeView: React.FC = () => {
                 type="button"
                 className="cta-secondary"
                 disabled={collectionLoading || collectionTracks.length === 0}
-                onClick={() => void playQueueList(shuffleTracks(collectionTracks), `${activeCollection.title} (мікс)`)}
+                onClick={() => void playQueueList(shuffleTracks(collectionTracks), `${activeCollection.title} (мікс)`, true)}
               >
                 <IconShuffle size={15} />
                 <span>Перемішати</span>
@@ -457,7 +462,7 @@ export const HomeView: React.FC = () => {
             ) : collectionTracks.length > 0 ? (
               <div className="track-list">
                 {collectionTracks.map((t) => (
-                  <TrackRow key={t.uid} track={t} contextList={collectionTracks} />
+                  <TrackRow key={t.uid} track={t} continuous contextList={collectionTracks} />
                 ))}
               </div>
             ) : (
@@ -502,7 +507,7 @@ export const HomeView: React.FC = () => {
         </div>
         <div className="track-list">
           {visibleSimilar.length > 0 ? (
-            visibleSimilar.map((t) => <TrackRow key={t.uid} track={t} contextList={filteredSimilar} />)
+            visibleSimilar.map((t) => <TrackRow key={t.uid} track={t} continuous contextList={filteredSimilar} />)
           ) : (
             <div className="surface-card" style={{ color: 'var(--text2)', fontSize: 13 }}>
               У цьому фільтрі зараз немає треків. Натисни «Усі» або скористайся пошуком `Ctrl+K`.

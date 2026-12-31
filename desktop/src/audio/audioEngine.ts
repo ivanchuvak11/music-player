@@ -230,6 +230,10 @@ class AudioEngine {
     }
   }
 
+  positionSeconds(): number {
+    return this.audio.currentTime;
+  }
+
   hasSource(): boolean {
     return Boolean(this.audio.getAttribute('src') || this.hls);
   }

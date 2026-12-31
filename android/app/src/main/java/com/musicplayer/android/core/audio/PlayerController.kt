@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 interface PlayerController {
     val playbackState: StateFlow<PlaybackState>
 
+    fun lyricPositionMs(): Long = playbackState.value.currentPositionMs
     fun play()
     fun pause()
     fun playNext()

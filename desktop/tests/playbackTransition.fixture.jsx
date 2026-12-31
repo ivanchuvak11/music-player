@@ -1,6 +1,8 @@
+import { Stage3DView } from '../src/views/Stage3DView';
+import { MediaView } from '../src/views/MediaView';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { PlayerProvider, usePlayer } from '../src/state/PlayerContext';
+import { PlayerProvider, usePlayer, usePlaybackTime } from '../src/state/PlayerContext';
 import { TopGlassPill } from '../src/components/TopGlassPill';
 
 const passed = [];
@@ -31,24 +33,25 @@ const SEARCH_SC = [
 ];
 
 const AUTOPLAY_YT_FRESH = [
+  rawItem('drift', 'Festival Noise', 'Unrelated Artist'),
   rawItem('ap_dup1', 'Silent Harbor - Remastered 2011', 'Amber - Topic', 210_000),
   rawItem('ap_dup2', 'Amber - Silent Harbor | Lyrics', '7clouds', 211_000),
   rawItem('ap_dup3', 'Northern Lights (Official Video)', 'AmberVEVO', 198_000),
-  rawItem('123', 'Cold Wave', 'Delta', 202_000),
-  rawItem('ap_dup_cw', 'Cold Wave (Club Remix)', 'Delta', 220_000),
+  rawItem('123', 'Cold Wave', 'Amber', 202_000),
+  rawItem('ap_dup_cw', 'Cold Wave (Club Remix)', 'Amber', 220_000),
 ];
 const AUTOPLAY_SC_FRESH = [
-  rawItem('123', 'Midnight Pine', 'Cedar', 205_000),
+  rawItem('123', 'Midnight Pine', 'Amber', 205_000),
   rawItem('ap_sc_dup', 'Silent Harbor (Slowed + Reverb)', 'Slowed + Reverb', 235_000),
 ];
 
 const AUTOPLAY_YT_DUPS_ONLY = [
   rawItem('dup_ap1', 'Silent Harbor (Official Video)', 'AmberVEVO', 215_000),
   rawItem('dup_ap2', 'Northern Lights - Remastered 2024', 'Amber - Topic', 195_000),
-  rawItem('dup_ap3', 'Cold Wave (Official Audio)', 'Delta Official', 202_000),
+  rawItem('dup_ap3', 'Cold Wave (Official Audio)', 'Amber Official', 202_000),
 ];
 const AUTOPLAY_SC_DUPS_ONLY = [
-  rawItem('dup_sc1', 'Midnight Pine (Slowed)', 'Cedar', 220_000),
+  rawItem('dup_sc1', 'Midnight Pine (Slowed)', 'Amber', 220_000),
 ];
 
 let autoplayMode = 'fresh';
@@ -59,6 +62,8 @@ window.fetch = async (url) => {
   const path = parsed.pathname;
   const q = (parsed.searchParams.get('q') || '').trim();
 
+  if (path.endsWith('/search') && autoplayMode === 'timeout') return new Promise(() => {});
+  if (path.endsWith('/search') && autoplayMode === 'error') throw new Error('fixture offline');
   if (path === '/api/health') {
     return Response.json({ status: 'healthy' });
   }
@@ -84,7 +89,7 @@ window.fetch = async (url) => {
 
 let latestPlayer = null;
 function Harness() {
-  latestPlayer = usePlayer();
+  latestPlayer = { ...usePlayer(), ...usePlaybackTime() };
   return <TopGlassPill />;
 }
 
@@ -109,6 +114,10 @@ async function finishCurrentTrack() {
 }
 
 async function run() {
+  window.mediaActions = {};
+  Object.defineProperty(navigator,'mediaSession',{value:{
+    setActionHandler:(name,fn)=>{window.mediaActions[name]=fn;},setPositionState:()=>{}
+  }});
   localStorage.clear();
   const root = createRoot(find('#root'));
   await act(async () =>
@@ -182,6 +191,12 @@ async function run() {
     'search results remain intact after selection',
   );
 
+  const searchTracks = latestPlayer.queue;
+  for (const song of searchTracks) await finishCurrentTrack();
+  check(!latestPlayer.isPlaying && latestPlayer.currentTrack.uid === searchTracks.at(-1).uid &&
+    latestPlayer.queue.length === searchTracks.length, 'ordinary search stops even with autoplay enabled');
+  await act(async () => latestPlayer.playQueueList(searchTracks, 'Mix', true));
+
   // 4. Simulate playback finishing track-by-track with repeatMode='off' across the autoplay boundary
   const playedSequence = [latestPlayer.currentTrack.uid];
   for (let step = 0; step < 5; step++) {
@@ -202,6 +217,7 @@ async function run() {
     'automatic transition advances through distinct search and autoplay tracks (including youtube:123 and soundcloud:123)',
   );
 
+  check(!playedSequence.includes('youtube:drift'), 'unrelated provider hit rejected');
   check(new Set(playedSequence).size === playedSequence.length, 'no UID repeated during playback with Repeat OFF');
   check(
     !playedSequence.includes('youtube:sh_orig') &&
@@ -258,6 +274,129 @@ async function run() {
     window.__mockAudio.loaded.length === countAtTrack2 && latestPlayer.isPlaying === false,
     'stops after last track with Repeat OFF and autoplay OFF without looping back',
   );
+  await act(async () => latestPlayer.playQueueList([twoTracks[0], twoTracks[1], twoTracks[0]]));
+  await finishCurrentTrack();
+  await finishCurrentTrack();
+  check(!latestPlayer.isPlaying && latestPlayer.queue.length === 2, 'repeated UID cannot trap finite queue');
+  await act(async () => latestPlayer.toggleShuffle());
+  await act(async () => latestPlayer.playQueueList(twoTracks));
+  await finishCurrentTrack();
+  const afterShuffle = window.__mockAudio.loaded.length;
+  await finishCurrentTrack();
+  check(!latestPlayer.isPlaying && window.__mockAudio.loaded.length === afterShuffle, 'shuffle stops after one pass');
+  await act(async () => latestPlayer.prevTrack());
+  check(latestPlayer.currentTrack.uid === twoTracks[0].uid, 'shuffle previous follows actual history');
+  await act(async () => latestPlayer.toggleShuffle());
+  await act(async () => latestPlayer.cycleRepeatMode());
+  await act(async () => latestPlayer.playQueueList(twoTracks));
+  await finishCurrentTrack();
+  await finishCurrentTrack();
+  check(latestPlayer.currentTrack.uid === twoTracks[0].uid && latestPlayer.isPlaying, 'repeat all wraps');
+  await act(async () => latestPlayer.cycleRepeatMode());
+  await finishCurrentTrack();
+  check(latestPlayer.currentTrack.uid === twoTracks[0].uid && latestPlayer.isPlaying, 'repeat one replays only current');
+  await act(async () => latestPlayer.cycleRepeatMode());
+  await act(async () => latestPlayer.toggleAutoplay());
+  await act(async () => latestPlayer.playQueueList(twoTracks, 'Mix', true));
+  await act(async () => latestPlayer.seek(10));
+  await act(async () => latestPlayer.prevTrack());
+  check(latestPlayer.currentTime === 0, 'previous after seek restarts current');
+  await act(async () => latestPlayer.clearQueue());
+  await finishCurrentTrack();
+  check(!latestPlayer.isPlaying && latestPlayer.queue.length === 1, 'clear prevents further refill');
+  await act(async () => latestPlayer.playQueueList([twoTracks[0]], 'Empty', true));
+  await finishCurrentTrack();
+  check(!latestPlayer.isPlaying && latestPlayer.queue.length === 1, 'empty provider stops');
+  autoplayMode = 'fresh';
+  await act(async () => latestPlayer.playQueueList(searchTracks, 'Mix', true));
+  await act(async () => latestPlayer.playTrack(searchTracks.at(-1), latestPlayer.queue));
+  await act(async () => {
+    latestPlayer.nextTrack();
+    latestPlayer.nextTrack();
+    await latestPlayer.playQueueList(twoTracks);
+  });
+  await wait();
+  check(latestPlayer.queue.length === 2 && latestPlayer.currentTrack.uid === twoTracks[0].uid,
+    'parallel Next and delayed page never replace a new queue');
+  for (const mode of ['error', 'timeout']) {
+    autoplayMode = mode;
+    await act(async () => latestPlayer.playQueueList([twoTracks[0]], 'Mix', true));
+    await finishCurrentTrack();
+    if (mode === 'timeout') await wait(15500);
+    check(!latestPlayer.isPlaying && !latestPlayer.autoplayLoading && latestPlayer.queue.length === 1,
+      mode + ' leaves exhausted mix stopped');
+  }
+  autoplayMode = 'fresh';
+  await act(async () => root.unmount());
+  const stations = ['One','Two'].map(name => ({ stationId:name, name, country:'UA', streamUrl:'' }));
+  localStorage.setItem('mp_pc_app_state_v1', JSON.stringify({
+    autoplayEnabled:true, repeatMode:'off', likedTracks:twoTracks, favoriteRadios:stations,
+    playlists:[{id:'1',name:'Fixture',tracks:twoTracks}], savedQueue:twoTracks, lastTrack:twoTracks[1],
+  }));
+  const library = createRoot(find('#root'));
+  await act(async () => library.render(<PlayerProvider><Harness/><MediaView/><Stage3DView/></PlayerProvider>));
+  await wait(80);
+  check(latestPlayer.currentTrack.uid===twoTracks[1].uid,'resume selects saved last track');
+  await finishCurrentTrack();
+  check(!latestPlayer.isPlaying && latestPlayer.currentTrack.uid===twoTracks[1].uid,'resume does not wrap');
+  await act(async()=>latestPlayer.addLocalFiles([new File([], 'Artist - North.wav'),new File([], 'Artist - South.wav')]));
+  for (const tab of ['favorites','playlists','local','radio']) {
+    await act(async()=>latestPlayer.setMediaTab(tab));
+    const btn = tab==='local' ? find('.track-list .track-row') :
+      tab==='radio' ? [...document.querySelectorAll('[role="button"]')].find(el=>el.textContent.includes('One')) :
+      [...document.querySelectorAll('button.cta-primary')].find(el=>el.textContent.includes('Грати'));
+    check(!!btn,tab+' entry visible');
+    await act(async()=>btn.click());
+    const list = latestPlayer.queue;
+    check(list.length===2 && latestPlayer.currentTrack.uid===list[0].uid,tab+' starts at selection');
+    await finishCurrentTrack();
+    await finishCurrentTrack();
+    check(!latestPlayer.isPlaying && latestPlayer.currentTrack.uid===list[1].uid,tab+' stops at last');
+  }
+  const third={...twoTracks[0],uid:'youtube:third',title:'Third'};
+  await act(async()=>latestPlayer.playQueueList(twoTracks));
+  await act(async()=>latestPlayer.addToQueue(third));
+  await act(async()=>latestPlayer.moveQueueItem(2,1));
+  await act(async()=>window.mediaActions.nexttrack());
+  check(latestPlayer.currentTrack.uid===third.uid,'MediaSession Next follows edited queue');
+  await act(async()=>window.hostAction({action:'prev'}));
+  check(latestPlayer.currentTrack.uid===twoTracks[0].uid,'island Previous');
+  await act(async()=>latestPlayer.removeFromQueue(third.uid));
+  await act(async()=>latestPlayer.playNext(third));
+  await finishCurrentTrack();
+  check(latestPlayer.currentTrack.uid===third.uid,'Play next takes priority');
+  for(const event of ['pause','pauseOther','error']){
+    await act(async()=>latestPlayer.playQueueList([searchTracks[0]],'Mix',true));
+    const before=window.__mockAudio.loaded.length;
+    await act(async()=>{
+      window.__mockAudio.emitEnded();
+      if(event==='pause') window.mediaActions.pause();
+      if(event==='pauseOther') window.hostAction({action:event});
+      if(event==='error') window.__mockAudio.fail();
+    });
+    await wait(80);
+    check(!latestPlayer.autoplayLoading && window.__mockAudio.loaded.length===before,event+' cancels pending continuation');
+  }
+  await act(async()=>latestPlayer.playQueueList(twoTracks));
+  await act(async()=>latestPlayer.setStageLyrics(true));
+  const importText = async raw=>{
+    const input = find('.lyrics-col textarea');
+    input.value = raw;
+    await act(async()=>input.form.requestSubmit());
+    if(latestPlayer.lyricsVerified || find('.lyric-btn.active') || find('.lyric-btn:not(:disabled)')) throw Error('automatic approval');
+    await act(async()=>find('.lyrics-col [role="status"] button').click());
+    if(!latestPlayer.lyricsVerified) throw Error('missing manual approval');
+  };
+  await importText('[00:01.100]A\n[00:02]B\n[00:03]');
+  check(document.querySelectorAll('.lyric-btn').length===2,'stage imports LRC');
+  await act(async()=>document.querySelectorAll('.lyric-btn')[1].click());
+  check(find('.lyric-btn.active')?.textContent==='B','stage seek second');
+  await act(async()=>find('.lyric-btn').click());
+  check(find('.lyric-btn.active')?.textContent==='A','stage seek back');
+  await act(async()=>latestPlayer.nextTrack());
+  check(!find('.lyric-btn'),'stage switch clears lyrics');
+  await importText('C\nD');
+  check(find('.lyric-plain')?.textContent==='C'&&!find('.lyric-btn'),'stage plain has no seek');
 }
 
 const report = (text) => {

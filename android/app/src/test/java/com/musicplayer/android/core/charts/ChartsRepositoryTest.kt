@@ -47,7 +47,9 @@ class ChartsRepositoryTest {
         cache.write(ua, CachedChart(fixture(), now - 1000))
         val repository = ChartsRepository(cache, { throw IOException("fixture outage") }, { now })
         assertEquals("stale", repository.refresh(ua).status)
-        assertEquals("unavailable", repository.refresh(global).status)
+        val failed = repository.refresh(global)
+        assertEquals("unavailable", failed.status)
+        assertEquals(true, failed.refreshFailed)
         assertEquals("unavailable", repository.refresh(viral).status)
         cache.write(ua, CachedChart(fixture(), now - CHART_CACHE_AGE_MS - 1))
         assertEquals("unavailable", repository.refresh(ua).status)
@@ -62,7 +64,9 @@ class ChartsRepositoryTest {
         assertEquals("stale", repo.refresh(ua).status)
         assertEquals(now - 1000, cache.read(ua)?.receivedAtMs)
         response = ChartSnapshot("UA", "popular", "unavailable")
-        assertEquals("unavailable", repo.refresh(ua).status)
+        val empty = repo.refresh(ua)
+        assertEquals("unavailable", empty.status)
+        assertEquals(false, empty.refreshFailed)
         assertNull(cache.read(ua))
     }
 
@@ -142,6 +146,24 @@ class ChartsRepositoryTest {
             "https://soundcloud.com/a/%2fetc", "https://soundcloud.com/a/%252fetc",
             "https://music.apple.com/ua/album/title/12?i=1&redirect=evil", "https://youtube.com\\@evil.example/watch?v=abcdefghijk"
         ).forEach { assertNull(it, safeChartLink(it)) }
+    }
+
+    // Optional local contract smoke. Replay a server response without network access.
+    @Test
+    fun replayGlobalSnapshot() = runBlocking {
+        val path = System.getenv("CHART_SMOKE_FILE")
+        org.junit.Assume.assumeTrue(!path.isNullOrBlank())
+        val payload = java.io.File(requireNotNull(path)).readText()
+        MockWebServer().use { server ->
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            server.enqueue(MockResponse().setBody(payload))
+            val chart = fetchChart("http://127.0.0.1:" + server.port, global)
+            assertTrue(validChart(chart, global))
+            assertTrue(freshChartDate(chart, global, System.currentTimeMillis()))
+            assertEquals("ready", chart.status)
+            assertTrue(chart.items.all { safeChartLink(it.url) != null })
+            println("GLOBAL snapshot=" + chart.snapshotId + " count=" + chart.items.size)
+        }
     }
 
     @Test

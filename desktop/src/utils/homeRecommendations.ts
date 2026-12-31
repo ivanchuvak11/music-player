@@ -1,3 +1,4 @@
+import { sequenceMix } from './mixSequence.ts';
 import { searchSoundCloud, searchYouTube } from '../api/musicApi.ts';
 import type { UnifiedTrack } from '../types/music';
 import { extractCompositionIdentity, isSameComposition, normalizeCompositionText } from './playbackQueue.ts';
@@ -220,5 +221,6 @@ export async function fetchSimilarHomeRecommendations(seed: UnifiedTrack, signal
   // Never query the exact seed title for home similarity: it invites covers,
   // translations and alternate uploads of the same song.
   const pools = settled.map(result => result.status === 'fulfilled' ? result.value : []);
-  return selectHomeRecommendationSongs(pools, { excluded: [seed], maxPerArtist: 2 });
+  const selected = selectHomeRecommendationSongs(pools, { excluded: [seed], maxPerArtist: 2 });
+  return sequenceMix(selected, seed, seed, false, selected.length);
 }

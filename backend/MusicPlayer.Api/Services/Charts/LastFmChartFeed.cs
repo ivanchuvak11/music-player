@@ -162,12 +162,13 @@ public sealed class LastFmChartFeed : IChartFeed
 }
 
 public sealed class ConfiguredChartFeed(
-    LicensedChartFeed licensed, LastFmChartFeed lastFm, IOptions<ChartsOptions> options) : IChartFeed
+    LicensedChartFeed licensed, LastFmChartFeed lastFm, ListenBrainzChartFeed listenBrainz, IOptions<ChartsOptions> options) : IChartFeed
 {
     // Explicitly selected sources only. No silent fallback from a configured
     // licensed ranking to another provider on errors.
-    private IChartFeed For(ChartKey key) => key.Kind == "popular" &&
-        !options.Value.Popular.Enabled ? lastFm : licensed;
+    private IChartFeed For(ChartKey key) =>
+        key.Kind != "popular" || options.Value.Popular.Enabled ? licensed :
+        options.Value.LastFm.Enabled ? lastFm : listenBrainz;
 
     public bool IsConfigured(ChartKey key) => For(key).IsConfigured(key);
     public string CacheScope(ChartKey key) => For(key).CacheScope(key);

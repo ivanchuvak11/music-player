@@ -2,6 +2,7 @@ namespace MusicPlayer.Api.Services.Charts;
 
 public sealed class ChartsOptions
 {
+    public bool ListenBrainzEnabled { get; set; }
     public int RefreshMinutes { get; set; } = 120;
     public int RetryMinutes { get; set; } = 15;
     public int MaxSourceAgeHours { get; set; } = 336;

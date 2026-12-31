@@ -212,6 +212,8 @@
     <string name="chart_popular">Popular</string>
     <string name="chart_viral">Viral</string>
     <string name="chart_loading">Loading chart…</string>
+    <string name="chart_view_global">Show global popular chart</string>
+    <string name="chart_load_failed">Could not load the chart. Try again.</string>
     <string name="chart_unavailable">No chart is currently available for this region.</string>
     <string name="chart_offline">No cached chart. Connect to the internet.</string>
     <string name="chart_source">Source: %1$s</string>
@@ -240,10 +242,9 @@
     <string name="update_section_hint">Check for a new version and see its changes.</string>
     <string name="update_current_version">Installed version %1$s</string>
     <string-array name="current_release_notes">
-        <item>The header no longer covers text when scrolling.</item>
-        <item>Playlists use an even grid and music cards are easier to use.</item>
-        <item>Recommendations no longer mix in files with unknown names.</item>
-        <item>Regional charts are prepared; up-to-date data will appear when sources are connected.</item>
-        <item>See what changed in the update dialog and profile.</item>
+        <item>When a mix runs out, the player looks for new tracks or stops. You can still turn on repeat.</item>
+        <item>Preview saved lyrics and check the recording before enabling highlighting.</item>
+        <item>Complete LRC word timings enable word highlighting. With partial timings you see lines or plain text.</item>
+        <item>It is easier to change regions on Home. The player tells you when chart data is unavailable.</item>
     </string-array>
 </resources>

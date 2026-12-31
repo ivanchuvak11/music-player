@@ -48,7 +48,7 @@ internal class ChartsRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            staleChart(cache.read(key), key, now()) ?: ChartSnapshot(key.region, key.kind, "unavailable")
+            staleChart(cache.read(key), key, now()) ?: ChartSnapshot(key.region, key.kind, "unavailable", refreshFailed = true)
         }
     }
 }

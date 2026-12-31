@@ -45,7 +45,7 @@ export const HomeCharts: React.FC = () => {
   return (
     <section className="home-charts" aria-labelledby="home-charts-title">
       <div className="section-hdr">
-        <h2 id="home-charts-title">Популярне</h2>
+        <h2 id="home-charts-title">Чарти</h2>
         <div className="home-charts-controls">
           <label htmlFor="home-charts-region" className="home-charts-region-label">Регіон</label>
           <select id="home-charts-region" value={region} onChange={event => changeRegion(event.target.value)}>
@@ -59,25 +59,31 @@ export const HomeCharts: React.FC = () => {
       </div>
       <div className="home-charts-tabs" role="group" aria-label="Тип рейтингу">
         <button type="button" className={'chip' + (kind === 'popular' ? ' active' : '')} aria-pressed={kind === 'popular'}
-          aria-controls="home-charts-content" onClick={() => changeKind('popular')}>Хіти</button>
+          aria-controls="home-charts-content" onClick={() => changeKind('popular')}>Популярне</button>
         <button type="button" className={'chip' + (kind === 'viral' ? ' active' : '')} aria-pressed={kind === 'viral'}
           aria-controls="home-charts-content" onClick={() => changeKind('viral')}>Вірусне</button>
       </div>
       <div id="home-charts-content" aria-busy={loading}>
-        <p className="home-charts-status" role="status">
+        {rows.length > 0 && <p className="home-charts-status" role="status">
           <span>{chartRegionName(region)} • {kind === 'popular' ? 'Хіти' : 'Вірусні тренди'}</span>
           {snapshot?.source && <span> • {snapshot.source}</span>}
           {updated && <span> • Дані станом на {updated}</span>}
           {snapshot?.status === 'stale' && <span> • Збережений рейтинг, може бути неактуальним</span>}
           {loading && <span> • Перевіряємо…</span>}
           {error && rows.length > 0 && <span> • Не вдалося оновити</span>}
-        </p>
+        </p>}
         {rows.length === 0 ? (
-          <p className="home-chart-empty">
+          <p className="home-chart-empty" role="status">
             {loading ? 'Завантажуємо рейтинг…' : unsupported ? 'Сервер ще не підтримує цей розділ.'
               : error ? 'Не вдалося отримати рейтинг. Спробуйте пізніше.'
                 : kind === 'viral' ? 'Поки немає доступного рейтингу вірусних треків для цього регіону.'
                   : 'Поки немає доступного рейтингу для цього регіону.'}
+            {!loading && !unsupported && !error && snapshot?.status === 'unavailable' &&
+              (region !== 'GLOBAL' || kind !== 'popular') &&
+              <button type="button" className="home-chart-global" onClick={() => {
+                changeRegion('GLOBAL');
+                changeKind('popular');
+              }}>Показати популярне у світі</button>}
           </p>
         ) : (
           <>

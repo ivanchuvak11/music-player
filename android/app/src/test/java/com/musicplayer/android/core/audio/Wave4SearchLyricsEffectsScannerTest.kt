@@ -192,6 +192,7 @@ class Wave4SearchLyricsEffectsScannerTest {
                 cacheRootDir = tempFolder.newFolder("cancel_cache"),
                 baseUrl = baseUrl,
                 neteaseBaseUrl = baseUrl,
+                allowRemote = true,
                 lyricsOvhBaseUrl = baseUrl
             )
             val track = AudioTrack(
@@ -226,7 +227,7 @@ class Wave4SearchLyricsEffectsScannerTest {
     }
 
     @Test
-    fun `LyricsService concurrent cache writes produce valid JSON and leave no temp files`() {
+    fun `LyricsService concurrent imports preserve a complete local file and leave no temp files`() {
         val cacheRoot = tempFolder.newFolder("concurrent_lyrics_cache")
         val service = LyricsService(OkHttpClient(), cacheRoot)
         val track = AudioTrack(
@@ -253,14 +254,14 @@ class Wave4SearchLyricsEffectsScannerTest {
             startGate.countDown()
             assertTrue(futures.all { it.get(10, TimeUnit.SECONDS) })
 
-            val cacheDir = File(cacheRoot, "lyrics_cache")
-            val jsonFiles = cacheDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }.orEmpty()
+            val cacheDir = File(cacheRoot, "local_lyrics")
+            val localFiles = cacheDir.listFiles { f -> f.isFile && f.name.endsWith(".txt") }.orEmpty()
             val tmpFiles = cacheDir.listFiles { f -> f.isFile && f.name.endsWith(".tmp") }.orEmpty()
-            assertEquals(1, jsonFiles.size)
+            assertEquals(1, localFiles.size)
             assertEquals(0, tmpFiles.size)
 
-            val parsed = Json.decodeFromString<JsonObject>(jsonFiles.single().readText(Charsets.UTF_8))
-            assertNotNull(parsed["syncedLyrics"])
+            val saved = localFiles.single().readText(Charsets.UTF_8).substringAfter('\n')
+            assertTrue((0 until threadCount).any { saved == "[00:01.00]Concurrent line $it" })
         } finally {
             pool.shutdownNow()
         }

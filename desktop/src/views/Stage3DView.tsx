@@ -1,3 +1,5 @@
+import { audioEngine } from '../audio/audioEngine';
+import { activeLine, lyricsKey } from '../api/lyricsApi';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   IconArrowBack,
@@ -17,16 +19,17 @@ export const Stage3DView: React.FC = () => {
     currentTrack,
     playTrack,
     togglePlay,
+    repeatMode,
     nextTrack,
     prevTrack,
     lyrics,
     lyricsSynced,
-    lyricsLoading,
+    lyricsLoading, importLyrics, confirmLyrics, isPlaying, isBuffering, lyricRaw, lyricsVerified,
     stageLyrics,
     setStageLyrics,
     navigate,
   } = usePlayer();
-  const { currentTime, seek } = usePlaybackTime();
+  const { currentTime, duration, seek } = usePlaybackTime();
 
   const [clock, setClock] = useState(() => clockParts());
   const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
@@ -46,21 +49,41 @@ export const Stage3DView: React.FC = () => {
 
   const pool = queue.length > 0 ? queue : featuredTracks;
   const currentIdx = Math.max(0, pool.findIndex((t) => t.uid === currentTrack?.uid));
-  const getAt = (offset: number) => (pool.length ? pool[(currentIdx + offset + pool.length * 10) % pool.length] : null);
+  const getAt = (offset: number) => {
+    const index = currentIdx + offset;
+    if (repeatMode !== 'all' || !pool.length) return pool[index] ?? null;
+    return pool[(index + pool.length) % pool.length];
+  };
 
-  let activeLyricIdx = -1;
-  if (lyricsSynced) {
-    for (let i = 0; i < lyrics.length; i++) {
-      if (currentTime >= lyrics[i].timeSec) activeLyricIdx = i;
-      else break;
+  // HTML timeupdate can be hundreds of milliseconds apart. Sample the media clock
+  // only while this panel is visible. No wall-clock extrapolation across buffering.
+  const [sample,setSample] = useState<{lines:typeof lyrics,time:number,position:number}>();
+  useEffect(() => {
+    if (!stageLyrics || !lyricsSynced || !lyricsVerified || !isPlaying || isBuffering) {
+      setSample(undefined);
+      return;
     }
-  }
+    const tick = () => {
+      const position=audioEngine.positionSeconds();
+      setSample(old=>old?.lines===lyrics && old.time===currentTime && old.position===position
+        ? old : {lines:lyrics,time:currentTime,position});
+    };
+    const timer=window.setInterval(tick,32);
+    return ()=>window.clearInterval(timer);
+  },[stageLyrics,lyricsSynced,lyricsVerified,isPlaying,isBuffering,lyrics,currentTime]);
+  const position = isPlaying && !isBuffering && sample?.lines===lyrics && sample.time===currentTime
+    ? sample.position : currentTime;
+  const activeLyricIdx = lyricsSynced && lyricsVerified ? activeLine(lyrics,position) : -1;
+  const positionMs = Math.floor(position*1000+1e-6);
+  const key = lyricsKey(currentTrack,duration);
+  const [errorKey,setErrorKey] = useState('');
+  useEffect(() => { manualScrollPauseUntilRef.current = 0; setErrorKey(''); }, [key]);
 
   useEffect(() => {
     if (!stageLyrics || !lyricsSynced || activeLyricIdx < 0) return;
     if (Date.now() < manualScrollPauseUntilRef.current) return;
     activeLyricRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [stageLyrics, lyricsSynced, activeLyricIdx]);
+  }, [stageLyrics, lyricsSynced, activeLyricIdx, key, lyrics]);
 
   const rawOffsets = pool.length <= 1 ? [0] : pool.length <= 3 ? [-1, 0, 1] : [-2, -1, 0, 1, 2];
   const seenUids = new Set<string>();
@@ -122,7 +145,7 @@ export const Stage3DView: React.FC = () => {
               </div>
             </div>
             <div
-              className="lyrics-col"
+              className="lyrics-col" key={key}
               onWheel={() => {
                 manualScrollPauseUntilRef.current = Date.now() + 6000;
               }}
@@ -130,14 +153,43 @@ export const Stage3DView: React.FC = () => {
                 manualScrollPauseUntilRef.current = Date.now() + 6000;
               }}
             >
+              {key && <details style={{marginBottom:12}}>
+                <summary>Додати свій текст або LRC</summary>
+                <form onSubmit={e=>{
+                  e.preventDefault();
+                  const form = e.currentTarget;
+                  if (importLyrics(String(new FormData(form).get('lyrics') ?? ''))) {
+                    setErrorKey('');
+                    form.reset();
+                    form.closest('details')!.open=false;
+                  } else setErrorKey(key);
+                }}>
+                  <textarea name="lyrics" aria-label="Текст пісні" maxLength={65536} required rows={5} style={{width:'100%'}} />
+                  {lyricRaw && <button type="button" onClick={e=>{
+                    const input=e.currentTarget.form?.querySelector('textarea');
+                    if(input && !input.value) input.value=lyricRaw;
+                  }}>Вставити збережений оригінал</button>}
+                  <button type="submit">Зберегти для перегляду</button>
+                  {errorKey===key && <p role="alert">Перевірте назву, виконавця, час і доступне місце.</p>}
+                </form>
+              </details>}
+              {lyrics.length>0 && !lyricsVerified && lyricRaw && <div role="status">
+                Версію не підтверджено. Звірте запис і вступ.
+                <button type="button" onClick={()=>{ if(!confirmLyrics()) setErrorKey(key); }}>
+                  Звірив текст, запис і вступ
+                </button>
+              </div>}
+              {lyricsVerified && <div>Підтверджено вручну</div>}
+              {lyricsSynced && lyricsVerified && <div>{lyrics.every(l=>l.words?.length)
+                ? 'За словами · мітки з файла' : 'За рядками · мітки з файла'}</div>}
               {lyricsLoading ? (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: '#FAF7F2', opacity: 0.8 }}>
                   <span className="spinner" />
-                  <span>Шукаємо текст на LRCLIB...</span>
+                  <span>Завантаження…</span>
                 </div>
               ) : lyrics.length === 0 ? (
                 <div style={{ color: '#FAF7F2', opacity: 0.78, fontSize: 16 }}>
-                  Для цього треку текст на LRCLIB не знайдено.
+                  Для цього запису немає підтвердженого тексту.
                 </div>
               ) : !lyricsSynced ? (
                 <>
@@ -160,9 +212,12 @@ export const Stage3DView: React.FC = () => {
                       key={`${line.timeSec}-${i}`}
                       ref={active ? activeLyricRef : null}
                       className={`lyric-btn ${active ? 'active' : ''}`}
+                      disabled={!lyricsVerified} style={{whiteSpace:'pre-wrap'}}
                       onClick={() => seek(line.timeSec)}
                     >
-                      {line.text}
+                      {active && line.words?.length ? line.words.map((w,j)=>
+                        <span key={j} className={positionMs>=w.startMs && positionMs<w.endMs?'lyric-word-now':''}>{w.text}</span>
+                      ) : line.text}
                     </button>
                   );
                 })

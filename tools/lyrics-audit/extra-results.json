@@ -1,0 +1,204 @@
+{
+  "windows": {
+    "bomCRLF": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 200,
+      "refWords": 1600,
+      "retained": 1600,
+      "exactTimeAndWord": 0,
+      "wrongOrExtra": 0
+    },
+    "grouped": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 200,
+      "refWords": 1600,
+      "retained": 1600,
+      "exactTimeAndWord": 0,
+      "wrongOrExtra": 0
+    },
+    "omitted": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 1400,
+      "exactTimeAndWord": 0,
+      "wrongOrExtra": 0
+    },
+    "extra": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 1600,
+      "exactTimeAndWord": 0,
+      "wrongOrExtra": 200
+    },
+    "substitution": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 1400,
+      "exactTimeAndWord": 0,
+      "wrongOrExtra": 200
+    },
+    "identicalRepeat": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 200,
+      "refWords": 1600,
+      "retained": 1600,
+      "exactTimeAndWord": 0,
+      "wrongOrExtra": 0
+    },
+    "clashingVocals": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 1600,
+      "exactTimeAndWord": 0,
+      "wrongOrExtra": 200
+    },
+    "adjacent": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 0,
+      "exactTimeAndWord": 0,
+      "wrongOrExtra": 200
+    },
+    "brokenSeconds": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 1400,
+      "exactTimeAndWord": 0,
+      "wrongOrExtra": 200
+    },
+    "unsyncedTail": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 800,
+      "exactTimeAndWord": 0,
+      "wrongOrExtra": 0
+    },
+    "wrongBodyValidHeader": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 0,
+      "exactTimeAndWord": 0,
+      "wrongOrExtra": 200
+    }
+  },
+  "android": {
+    "bomCRLF": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 200,
+      "refWords": 1600,
+      "retained": 1600,
+      "exactTimeAndWord": 1600,
+      "wrongOrExtra": 0
+    },
+    "grouped": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 200,
+      "refWords": 1600,
+      "retained": 1600,
+      "exactTimeAndWord": 0,
+      "wrongOrExtra": 0
+    },
+    "omitted": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 1400,
+      "exactTimeAndWord": 1400,
+      "wrongOrExtra": 0
+    },
+    "extra": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 1600,
+      "exactTimeAndWord": 1400,
+      "wrongOrExtra": 200
+    },
+    "substitution": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 1400,
+      "exactTimeAndWord": 1400,
+      "wrongOrExtra": 200
+    },
+    "identicalRepeat": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 200,
+      "refWords": 1600,
+      "retained": 1600,
+      "exactTimeAndWord": 1600,
+      "wrongOrExtra": 0
+    },
+    "clashingVocals": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 1600,
+      "exactTimeAndWord": 0,
+      "wrongOrExtra": 200
+    },
+    "adjacent": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 0,
+      "exactTimeAndWord": 1600,
+      "wrongOrExtra": 200
+    },
+    "brokenSeconds": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 200,
+      "refWords": 1600,
+      "retained": 1600,
+      "exactTimeAndWord": 1400,
+      "wrongOrExtra": 0
+    },
+    "unsyncedTail": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 800,
+      "exactTimeAndWord": 800,
+      "wrongOrExtra": 0
+    },
+    "wrongBodyValidHeader": {
+      "n": 200,
+      "accepted": 200,
+      "exact": 0,
+      "refWords": 1600,
+      "retained": 0,
+      "exactTimeAndWord": 0,
+      "wrongOrExtra": 200
+    }
+  }
+}

@@ -220,7 +220,7 @@ fun HomeScreen(
                                                     modifier = Modifier.heightIn(min = 48.dp),
                                                     onClick = {
                                                         if (featuredQueue.isNotEmpty()) {
-                                                            viewModel.playQueue(featuredQueue, 0)
+                                                            viewModel.playMix(featuredQueue, 0)
                                                         } else {
                                                             playOnlineSafely {}
                                                         }
@@ -262,7 +262,7 @@ fun HomeScreen(
                                                             handleTrackPlayPause(track) {
                                                                 val idx = featuredQueue.indexOfFirst { it.id == track.id }
                                                                 if (idx >= 0) {
-                                                                    viewModel.playQueue(featuredQueue, idx)
+                                                                    viewModel.playMix(featuredQueue, idx)
                                                                     onOpenNowPlaying()
                                                                 } else {
                                                                     playOnlineSafely {}
@@ -319,7 +319,7 @@ fun HomeScreen(
                                                     border = BorderStroke(1.dp, DarkRefTheme.HairlineBorder),
                                                     modifier = Modifier.clickable {
                                                         playOnlineSafely {
-                                                            viewModel.playQueue(homeSimilarTracks, 0)
+                                                            viewModel.playMix(homeSimilarTracks, 0)
                                                             onOpenNowPlaying()
                                                         }
                                                     }
@@ -400,7 +400,7 @@ fun HomeScreen(
                                                                     handleTrackPlayPause(track) {
                                                                         playOnlineSafely {
                                                                             val playIdx = homeSimilarTracks.indexOf(track).coerceAtLeast(0)
-                                                                            viewModel.playQueue(homeSimilarTracks, playIdx)
+                                                                            viewModel.playMix(homeSimilarTracks, playIdx)
                                                                             onOpenNowPlaying()
                                                                         }
                                                                     }

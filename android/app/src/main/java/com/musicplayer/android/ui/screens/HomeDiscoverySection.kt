@@ -197,7 +197,7 @@ private fun HomeDiscoveryExpand(count: Int, columns: Int, expanded: Boolean, onT
 }
 
 @Composable
-private fun HomeDiscoveryModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun HomeDiscoveryModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier.heightIn(min = 48.dp)
             .clip(CircleShape)

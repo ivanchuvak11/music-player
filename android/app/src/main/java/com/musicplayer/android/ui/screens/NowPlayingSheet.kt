@@ -70,6 +70,8 @@ import androidx.compose.ui.util.lerp
 import com.musicplayer.android.R
 import com.musicplayer.android.core.audio.AudioTrack
 import com.musicplayer.android.core.lyrics.LrcParser
+import com.musicplayer.android.core.lyrics.LocalLyrics
+import com.musicplayer.android.core.lyrics.LyricsPlayback
 import com.musicplayer.android.core.lyrics.LyricsLine
 import com.musicplayer.android.core.lyrics.LyricsSource
 import com.musicplayer.android.core.lyrics.LyricsUiState
@@ -456,9 +458,15 @@ fun NowPlayingSheet(
                                 viewModel.loadLyricsForCurrentTrack(forceRefresh = false)
                             }
                         }
+                        val sources by LyricsPlayback.replacements.collectAsStateWithLifecycle()
+                        val recordingKey = remember(activeTrack,sources) { LocalLyrics.key(LyricsPlayback.recording(activeTrack)) }
                         LyricsStageCard(
-                            trackId = activeTrack.id,
-                            lyricsState = lyricsState,
+                            trackId = recordingKey,
+                            lyricsState = if (lyricsState is LyricsUiState.Ready && (lyricsState as LyricsUiState.Ready).recordingKey != recordingKey) LyricsUiState.Idle else lyricsState,
+                            readPosition = viewModel::lyricPositionMs,
+                            canImport = !activeTrack.isLiveStream && playbackState.currentTrack?.id == activeTrack.id,
+                            onConfirm = viewModel::confirmLyrics,
+                            onImport = { viewModel.importLyricsForCurrentTrack(it, playbackState,recordingKey) },
                             playbackPositionMs = playbackState.currentPositionMs,
                             isPlaying = playbackState.isPlaying,
                             isBuffering = playbackState.isBuffering,
@@ -928,6 +936,10 @@ private fun LyricsStageCard(
     playbackPositionMs: Long,
     isPlaying: Boolean,
     isBuffering: Boolean,
+    readPosition: () -> Long,
+    canImport: Boolean,
+    onConfirm: (LyricsUiState.Ready) -> Unit,
+    onImport: (String) -> Boolean,
     onLineClick: (LyricsLine) -> Unit,
     onNudgeSync: (Long) -> Unit = {},
     onResetSync: () -> Unit = {},
@@ -935,59 +947,16 @@ private fun LyricsStageCard(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val listState = rememberLazyListState()
-    val latestPlayerPosMs by rememberUpdatedState(playbackPositionMs)
-    var smoothPosMs by remember(trackId) { mutableLongStateOf(playbackPositionMs) }
-    var anchorPosMs by remember(trackId) { mutableLongStateOf(playbackPositionMs) }
-    var anchorElapsedMs by remember(trackId) { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
-
-    // Update monotonic sync anchor whenever ExoPlayer reports a new playback position.
-    LaunchedEffect(playbackPositionMs, trackId, isPlaying, isBuffering) {
-        val nowElapsed = android.os.SystemClock.elapsedRealtime()
-        anchorPosMs = playbackPositionMs
-        anchorElapsedMs = nowElapsed
-        if (!isPlaying || isBuffering || kotlin.math.abs(playbackPositionMs - smoothPosMs) > 650L) {
-            smoothPosMs = playbackPositionMs
-        }
-    }
-
-    // Vsync-driven Phase-Locked Loop (60-120fps) keeping word sweeps silky without drift or IPC jitter.
-    LaunchedEffect(trackId, isPlaying, isBuffering) {
-        if (!isPlaying || isBuffering) return@LaunchedEffect
-        var continuousPos = smoothPosMs.toDouble()
-        var lastFrameNs = 0L
+    val listState = key(trackId) { rememberLazyListState() }
+    var sampled by remember(trackId, playbackPositionMs) { mutableLongStateOf(playbackPositionMs) }
+    LaunchedEffect(trackId, playbackPositionMs, isPlaying, isBuffering, lyricsState) {
+        if (!isPlaying || isBuffering || lyricsState !is LyricsUiState.Ready || lyricsState.syncedLines.isEmpty()) return@LaunchedEffect
         while (isActive) {
-            withFrameNanos { frameNanos ->
-                if (lastFrameNs == 0L) {
-                    lastFrameNs = frameNanos
-                    continuousPos = smoothPosMs.toDouble()
-                    return@withFrameNanos
-                }
-                val dtMs = ((frameNanos - lastFrameNs) / 1_000_000.0).coerceIn(0.0, 80.0)
-                lastFrameNs = frameNanos
-
-                val elapsedSinceAnchor = (android.os.SystemClock.elapsedRealtime() - anchorElapsedMs)
-                    .coerceIn(0L, 900L)
-                val targetPos = (anchorPosMs + elapsedSinceAnchor)
-                    .coerceIn(latestPlayerPosMs - 100L, latestPlayerPosMs + 900L)
-                    .toDouble()
-                val drift = targetPos - continuousPos
-
-                if (kotlin.math.abs(drift) > 650.0) {
-                    continuousPos = targetPos
-                } else {
-                    val rate = (1.0 + drift / 140.0).coerceIn(0.88, 1.28)
-                    continuousPos += dtMs * rate
-                }
-                smoothPosMs = continuousPos.toLong().coerceAtLeast(0L)
-            }
+            sampled = readPosition()
+            kotlinx.coroutines.delay(32)
         }
     }
-
-    // Compensate ~1 Compose frame (15ms) cleanly without letting highlights run ahead of sung words.
-    val visualPosMs = remember(smoothPosMs, isPlaying, isBuffering) {
-        if (isPlaying && !isBuffering) smoothPosMs + 15L else smoothPosMs
-    }
+    val visualPosMs = if (isPlaying && !isBuffering) sampled else playbackPositionMs
 
     val activeLineIndex = remember(lyricsState, visualPosMs) {
         if (lyricsState is LyricsUiState.Ready && lyricsState.syncedLines.isNotEmpty()) {
@@ -997,9 +966,10 @@ private fun LyricsStageCard(
         }
     }
 
-    LaunchedEffect(activeLineIndex, lyricsState) {
+    LaunchedEffect(activeLineIndex, lyricsState, trackId) {
         if (lyricsState is LyricsUiState.Ready && lyricsState.syncedLines.isNotEmpty()) {
-            val targetIdx = if (activeLineIndex >= 0) (activeLineIndex - 1).coerceAtLeast(0) else 0
+            if (activeLineIndex < 0 && visualPosMs >= lyricsState.syncedLines.first().timestampMs) return@LaunchedEffect
+            val targetIdx = (activeLineIndex - 1).coerceAtLeast(0)
             if (targetIdx < lyricsState.syncedLines.size) {
                 listState.animateScrollToItem(targetIdx)
             }
@@ -1018,12 +988,35 @@ private fun LyricsStageCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val ready = lyricsState as? LyricsUiState.Ready
+            var importing by remember(trackId) { mutableStateOf(false) }
+            if (canImport && importing) {
+                var invalid by remember(trackId) { mutableStateOf(false) }
+                var draft by remember(trackId) { mutableStateOf(ready?.originalText.orEmpty()) }
+                AlertDialog(
+                    onDismissRequest = { importing = false },
+                    title = { Text("Власний текст або LRC") },
+                    text = {
+                        OutlinedTextField(value = draft, onValueChange = {
+                            if (it.length <= 65536) { draft = it; invalid = false }
+                            else invalid = true
+                        },maxLines = 8,isError = invalid,supportingText = {
+                            if (invalid) Text("Перевірте запис, виконавця, назву і довжину тексту")
+                        })
+                    },
+                    confirmButton = { TextButton(enabled = draft.isNotBlank() && !invalid, onClick = {
+                        if (onImport(draft)) importing = false else invalid = true
+                    }) { Text("Зберегти для перегляду") } },
+                    dismissButton = { TextButton(onClick = { importing = false }) { Text("Скасувати") } }
+                )
+            }
+            if (canImport) TextButton(onClick = { importing = true }) { Text("+ LRC") }
             val hasWordTiming = remember(lyricsState) {
-                lyricsState is LyricsUiState.Ready && lyricsState.syncedLines.any { it.words.isNotEmpty() }
+                lyricsState is LyricsUiState.Ready && lyricsState.syncedLines.isNotEmpty() && lyricsState.syncedLines.all { it.words.isNotEmpty() }
             }
             val baseBadgeText = when (lyricsState) {
                 is LyricsUiState.Ready -> when (lyricsState.source) {
-                    LyricsSource.LOCAL_LRC -> if (hasWordTiming) "Караоке • Локальний" else "Локальний .lrc"
+                    LyricsSource.LOCAL_LRC -> if (!lyricsState.verified) "Версію не підтверджено" else if (lyricsState.syncedLines.isEmpty()) "Без таймкодів" else if (hasWordTiming) "За словами" else "За рядками"
                     LyricsSource.LRCLIB_SYNCED -> if (hasWordTiming) "Караоке • LRCLIB" else "Синхронізовано • LRCLIB"
                     LyricsSource.LRCLIB_PLAIN -> "Текст • LRCLIB"
                     LyricsSource.NETEASE_SYNCED -> if (hasWordTiming) "Караоке • NetEase" else "Синхронізовано • NetEase"
@@ -1145,12 +1138,16 @@ private fun LyricsStageCard(
             }
         }
 
+        if (lyricsState is LyricsUiState.Ready && lyricsState.verified) Text("Підтверджено вручну")
+        if (lyricsState is LyricsUiState.Ready && !lyricsState.verified && canImport) {
+            if (!lyricsState.originalText.isNullOrBlank()) {
+                TextButton(onClick = { onConfirm(lyricsState) }) { Text("Звірив текст, запис і вступ") }
+            }
+        }
         Spacer(modifier = Modifier.height(8.dp))
 
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
+            modifier = Modifier.fillMaxWidth().weight(1f),
             contentAlignment = Alignment.Center
         ) {
             when (lyricsState) {
@@ -1246,9 +1243,9 @@ private fun LyricsStageCard(
                                     if (isCurrent) {
                                         val nextTs = lyricsState.syncedLines.getOrNull(index + 1)?.timestampMs
                                         val words = remember(line, nextTs) {
-                                            LrcParser.getWordsForLine(line, nextTs)
+                                            if (line.words.isEmpty()) emptyList() else line.words
                                         }
-                                        val styledLine = remember(words, visualPosMs) {
+                                        val styledLine = remember(line, words, visualPosMs) {
                                             val upcomingColor = DarkRefTheme.TextSecondary.copy(alpha = 0.56f)
                                             val peakColor = DarkRefTheme.AccentAmber
                                             val sungColor = DarkRefTheme.TextPrimary
@@ -1266,27 +1263,10 @@ private fun LyricsStageCard(
                                                 } else {
                                                     words.forEachIndexed { wIdx, word ->
                                                         if (wIdx > 0 && words[wIdx - 1].trailingSpace) append(" ")
-                                                        val wordDur = (word.endMs - word.startMs).coerceAtLeast(70L)
-                                                        val leadMs = minOf(15L, wordDur / 8L)
-                                                        val attackMs = (wordDur * 0.22f).coerceIn(50f, 115f)
-                                                        val rawSweep = ((visualPosMs - (word.startMs - leadMs)).toFloat() / attackMs).coerceIn(0f, 1f)
-                                                        val sweep = rawSweep * rawSweep * (3f - 2f * rawSweep)
-
-                                                        val settleStart = word.startMs + (wordDur * 0.60f).toLong()
-                                                        val settleDur = (wordDur * 0.35f).coerceIn(90f, 280f)
-                                                        val rawSettle = ((visualPosMs - settleStart).toFloat() / settleDur).coerceIn(0f, 1f)
-                                                        val settle = rawSettle * rawSettle * (3f - 2f * rawSettle)
-
-                                                        val midBright = colorLerp(peakColor, sungColor, 0.52f)
                                                         val wordColor = when {
-                                                            visualPosMs < word.startMs - leadMs -> upcomingColor
-                                                            sweep < 1f -> colorLerp(upcomingColor, peakColor, sweep)
-                                                            visualPosMs <= word.endMs -> colorLerp(peakColor, midBright, settle)
-                                                            else -> {
-                                                                val rawTail = ((visualPosMs - word.endMs).toFloat() / 180f).coerceIn(0f, 1f)
-                                                                val tailFade = rawTail * rawTail * (3f - 2f * rawTail)
-                                                                colorLerp(midBright, sungColor, tailFade)
-                                                            }
+                                                            visualPosMs < word.startMs -> upcomingColor
+                                                            visualPosMs < word.endMs -> peakColor
+                                                            else -> sungColor
                                                         }
 
                                                         withStyle(

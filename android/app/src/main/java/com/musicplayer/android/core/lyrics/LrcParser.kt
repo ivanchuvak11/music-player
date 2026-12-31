@@ -41,7 +41,10 @@ sealed interface LyricsUiState {
         val isInstrumental: Boolean = false,
         val syncOffsetMs: Long = 0L,
         val tempoScale: Double = 1.0,
-        val isAudioCalibrated: Boolean = false
+        val isAudioCalibrated: Boolean = false,
+        val originalText: String? = null,
+        val verified: Boolean = false,
+        val recordingKey: String = ""
     ) : LyricsUiState
     data class NotFound(val trackId: String) : LyricsUiState
     data class Error(val trackId: String, val message: String) : LyricsUiState
@@ -114,7 +117,7 @@ object LrcParser {
 
         lrcContent.lineSequence().forEach { rawLine ->
             val trimmed = rawLine.trim()
-            if (trimmed.isEmpty()) return@forEach
+            if (trimmed.isEmpty() || TIMESTAMP_REGEX.find(trimmed)?.range?.first != 0) return@forEach
 
             val matches = TIMESTAMP_REGEX.findAll(trimmed).toList()
             if (matches.isEmpty()) {
@@ -154,7 +157,12 @@ object LrcParser {
         }
 
         if (rawEntries.none { it.text.isNotBlank() }) return emptyList()
-        return collapseBlankMarkersAndRefineWords(rawEntries.sortedBy { it.timestampMs })
+        val merged = rawEntries.groupBy { it.timestampMs }.toSortedMap().values.map { group ->
+            val rows = group.filter { it.text.isNotBlank() }.distinctBy { it.text }
+            if (rows.size < 2) rows.firstOrNull() ?: group.first()
+            else LyricsLine(group.first().timestampMs, rows.joinToString("\n") { it.text })
+        }
+        return collapseBlankMarkersAndRefineWords(merged)
     }
 
     /**
@@ -730,14 +738,14 @@ object LrcParser {
         return lines.map { line ->
             val newStart = mapMs(line.timestampMs)
             val newEnd = line.endTimestampMs?.let { rawEnd ->
-                mapMs(rawEnd).coerceAtLeast(newStart + 250L)
+                mapMs(rawEnd)
             }
             val newWords = if (line.words.isEmpty()) {
                 emptyList()
             } else {
                 line.words.map { word ->
                     val wStart = mapMs(word.startMs).coerceAtLeast(newStart)
-                    val wEnd = mapMs(word.endMs).coerceAtLeast(wStart + 40L)
+                    val wEnd = mapMs(word.endMs)
                     word.copy(startMs = wStart, endMs = wEnd)
                 }
             }

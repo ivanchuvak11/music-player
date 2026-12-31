@@ -440,7 +440,7 @@ public sealed class ChartServiceTests
         options.LastFm.ApiKey = "synthetic-test-key";
         var ctx = new Harness(options);
         var last = new LastFmChartFeed(ctx.Factory, Microsoft.Extensions.Options.Options.Create(options), ctx.Clock);
-        var selected = new ConfiguredChartFeed(ctx.Feed, last, Microsoft.Extensions.Options.Options.Create(options));
+        var selected = new ConfiguredChartFeed(ctx.Feed, last, new ListenBrainzChartFeed(ctx.Factory, Options.Create(options), ctx.Clock), Options.Create(options));
         Assert.True(selected.IsConfigured(UaPopular));
         var response = await selected.FetchAsync(UaPopular, CancellationToken.None);
         Assert.NotNull(response);
@@ -493,6 +493,57 @@ public sealed class ChartServiceTests
         var laterGlobal = await last.FetchAsync(GlobalPopular, CancellationToken.None);
         Assert.Equal(global.SnapshotId, laterGlobal!.SnapshotId);
         Assert.NotEqual(global.UpdatedAt, laterGlobal.UpdatedAt);
+    }
+
+    [Fact]
+    public async Task ListenBrainz_is_opt_in_global_only_and_refreshes_one_shared_ordered_snapshot()
+    {
+        var config = new ChartsOptions();
+        var ctx = new Harness(config);
+        var options = Options.Create(config);
+        var feed = new ListenBrainzChartFeed(ctx.Factory, options, ctx.Clock);
+        var selected = new ConfiguredChartFeed(ctx.Feed, new LastFmChartFeed(ctx.Factory, options, ctx.Clock), feed, options);
+        Assert.False(selected.IsConfigured(GlobalPopular));
+        config.ListenBrainzEnabled = true;
+        Assert.False(selected.IsConfigured(UaPopular));
+        Assert.False(selected.IsConfigured(new ChartKey("GLOBAL", "viral")));
+        Assert.True(selected.IsConfigured(GlobalPopular));
+        var service = new ChartService(selected, ctx.Cache, options, ctx.Clock, NullLogger<ChartService>.Instance);
+        var sample = """
+        {"payload":{"range":"week","offset":0,"count":3,"from_ts":1797206400,"to_ts":1797811200,"last_updated":1798347767,
+        "recordings":[{"listen_count":15,"artist_name":"Test","track_name":"First","recording_mbid":"00000000-0000-4000-8000-000000000001"},
+        {"listen_count":13,"artist_name":"Test","track_name":"No ID"},
+        {"listen_count":10,"artist_name":"Test","track_name":"Third","recording_mbid":"00000000-0000-4000-8000-000000000003"}]}}
+        """;
+        ctx.Handler.PayloadOverride = sample;
+        var first = await service.GetAsync(GlobalPopular);
+        Assert.Equal("ready", first.Status);
+        Assert.Equal(new[] { 1, 3 }, first.Items.Select(i => i.Rank));
+        Assert.Equal("https://musicbrainz.org/recording/00000000-0000-4000-8000-000000000003", first.Items.Last().Url);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1798347767), first.UpdatedAt);
+        Assert.Equal(first.SnapshotId, (await service.GetAsync(GlobalPopular)).SnapshotId);
+        Assert.Equal("/1/stats/sitewide/recordings?range=week&count=50", ctx.Handler.Requests.Single().Path);
+        Assert.Null(ctx.Handler.Requests.Single().Authorization);
+        ctx.Clock.Advance(config.Refresh);
+        ctx.Handler.PayloadOverride = sample.Replace("First", "Updated");
+        await service.RefreshActiveAsync();
+        var second = await service.GetAsync(GlobalPopular);
+        Assert.NotEqual(first.SnapshotId, second.SnapshotId);
+        Assert.Equal(2, ctx.Handler.Requests.Count);
+        ctx.Clock.Advance(config.Refresh);
+        ctx.Handler.Status = HttpStatusCode.TooManyRequests;
+        await service.RefreshActiveAsync();
+        Assert.Equal("stale", (await service.GetAsync(GlobalPopular)).Status);
+        ctx.Handler.Status = HttpStatusCode.OK;
+        foreach (var invalid in new[] { sample.Replace("week", "month"), sample.Replace(":15,", ":1,"),
+                     sample.Replace("1798347767", "1998347767"), sample.Replace("offset\":0", "offset\":1") })
+        {
+            ctx.Handler.PayloadOverride = invalid;
+            Assert.Null(await feed.FetchAsync(GlobalPopular, CancellationToken.None));
+        }
+        ctx.Clock.Advance(TimeSpan.FromDays(15));
+        ctx.Handler.PayloadOverride = sample;
+        Assert.Equal("unavailable", (await service.GetAsync(GlobalPopular)).Status);
     }
 
     private static ChartsOptions Defaults() => new()

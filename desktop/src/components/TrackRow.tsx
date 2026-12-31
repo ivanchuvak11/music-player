@@ -9,9 +9,10 @@ import { TrackActionsMenu } from './TrackActionsMenu';
 interface TrackRowProps {
   track: UnifiedTrack;
   contextList?: UnifiedTrack[];
+  continuous?: boolean;
 }
 
-const TrackRowInner: React.FC<TrackRowProps> = ({ track, contextList }) => {
+const TrackRowInner: React.FC<TrackRowProps> = ({ track, contextList, continuous = false }) => {
   const { currentTrack, isPlaying, playTrack, togglePlay, isLiked, toggleLike, addToQueue } = usePlayer();
   const [menuOpen, setMenuOpen] = useState(false);
   const playing = currentTrack?.uid === track.uid;
@@ -22,7 +23,7 @@ const TrackRowInner: React.FC<TrackRowProps> = ({ track, contextList }) => {
   return (
     <div
       className={`track-row ${playing ? 'playing' : ''}`}
-      onClick={() => (playing ? togglePlay() : void playTrack(track, contextList))}
+      onClick={() => (playing ? togglePlay() : void playTrack(track, contextList, 0, continuous))}
       onContextMenu={(e) => {
         e.preventDefault();
         setMenuOpen(true);
@@ -33,7 +34,7 @@ const TrackRowInner: React.FC<TrackRowProps> = ({ track, contextList }) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           if (playing) togglePlay();
-          else void playTrack(track, contextList);
+          else void playTrack(track, contextList, 0, continuous);
         }
       }}
     >

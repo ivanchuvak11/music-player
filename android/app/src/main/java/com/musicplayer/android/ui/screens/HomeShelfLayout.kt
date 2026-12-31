@@ -74,7 +74,12 @@ internal fun homeFeaturedTracks(online: List<AudioTrack>, local: List<AudioTrack
         .distinctBy { it.id }
         .take(12)
         .toList()
-    if (onlinePicks.isNotEmpty()) return onlinePicks
+    if (onlinePicks.isNotEmpty()) {
+        val first = onlinePicks.first()
+        return listOf(first) + com.musicplayer.android.core.audio.MixSequence.rank(
+            onlinePicks.drop(1), first, strict = false, limit = 11
+        )
+    }
     return local.asSequence()
         .filter { it.isLocal && hasHomeDisplayMetadata(it) }
         .distinctBy { it.id }

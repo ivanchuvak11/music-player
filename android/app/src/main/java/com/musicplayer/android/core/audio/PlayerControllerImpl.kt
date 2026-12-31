@@ -485,12 +485,7 @@ class PlayerControllerImpl(
         deferredErrorJob = null
         val controller = mediaController ?: return
         if (controller.mediaItemCount > 0) {
-            if (controller.hasNextMediaItem()) {
-                controller.seekToNextMediaItem()
-            } else if (controller.repeatMode == Player.REPEAT_MODE_ALL) {
-                controller.seekToDefaultPosition(0)
-            }
-            controller.play()
+            QueueTransport.next(controller)
             updateState()
         }
     }
@@ -509,6 +504,13 @@ class PlayerControllerImpl(
             controller.play()
             updateState()
         }
+    }
+
+    override fun lyricPositionMs(): Long {
+        val state = playbackState.value
+        val player = mediaController ?: return state.currentPositionMs
+        return if (player.currentMediaItem?.mediaId == state.currentTrack?.id)
+            player.currentPosition.coerceAtLeast(0L) else state.currentPositionMs
     }
 
     override fun seekTo(positionMs: Long) {

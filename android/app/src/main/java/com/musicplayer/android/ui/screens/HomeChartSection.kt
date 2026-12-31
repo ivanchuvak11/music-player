@@ -3,7 +3,10 @@ package com.musicplayer.android.ui.screens
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -48,8 +52,6 @@ internal fun rememberHomeChartState(baseUrl: String, isOnline: Boolean): HomeCha
     var snapshot by remember(repository, key) { mutableStateOf<ChartSnapshot?>(null) }
     var refreshing by remember(repository, key) { mutableStateOf(false) }
     var refresh by remember(repository, key) { mutableIntStateOf(0) }
-
-
 
     // Only the visible Home screen's selected region/kind is requested, never the whole world.
     // Cancelling the old key invalidates both its displayed state and its response.
@@ -103,24 +105,24 @@ internal fun HomeChartSection(state: HomeChartState, isOnline: Boolean, modifier
     var expanded by remember(state.key) { mutableStateOf(false) }
     var selectRegion by remember { mutableStateOf(false) }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = stringResource(R.string.chart_heading),
-            fontSize = 20.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = DarkRefTheme.TextPrimary
-        )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { selectRegion = true }) {
-                Text(stringResource(R.string.chart_region, chartRegionName(region, stringResource(R.string.chart_world))))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.chart_heading),
+                fontSize = 20.sp,
+                letterSpacing = (-0.4).sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = DarkRefTheme.TextPrimary
+            )
+            TextButton(modifier = Modifier.weight(1f), onClick = { selectRegion = true }) {
+                Text(
+                    stringResource(R.string.chart_region, chartRegionName(region, stringResource(R.string.chart_world))),
+                    color = DarkRefTheme.TextPrimary, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
             }
-            TextButton(
-                modifier = Modifier.heightIn(min = 48.dp),
-                enabled = isOnline && !refreshing,
-                onClick = state.onRefresh
-            ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.chart_refresh))
+            IconButton(enabled = isOnline && !refreshing, onClick = state.onRefresh) {
+                Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.chart_refresh),
+                    tint = if (isOnline && !refreshing) DarkRefTheme.AccentAmber else DarkRefTheme.TextMuted)
             }
         }
         FlowRow(
@@ -129,24 +131,31 @@ internal fun HomeChartSection(state: HomeChartState, isOnline: Boolean, modifier
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             listOf("popular" to R.string.chart_popular, "viral" to R.string.chart_viral).forEach { (value, label) ->
-                FilterChip(
-                    modifier = Modifier.heightIn(min = 48.dp),
+                HomeDiscoveryModeChip(
+                    label = stringResource(label),
                     selected = kind == value,
-                    onClick = { if (kind != value) state.onKindChange(value) },
-                    label = { Text(stringResource(label)) }
+                    onClick = { if (kind != value) state.onKindChange(value) }
                 )
             }
         }
-        if (refreshing && current == null) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Text(stringResource(R.string.chart_loading), style = MaterialTheme.typography.bodySmall)
-        }
         if (current == null || current.status == "unavailable") {
-            if (!refreshing || !isOnline) Text(
-                if (isOnline) stringResource(R.string.chart_unavailable) else stringResource(R.string.chart_offline),
-                color = DarkRefTheme.TextSecondary,
-                style = MaterialTheme.typography.bodyMedium
-            )
+            val message = when {
+                !isOnline -> R.string.chart_offline
+                refreshing || current == null -> R.string.chart_loading
+                current.refreshFailed -> R.string.chart_load_failed
+                else -> R.string.chart_unavailable
+            }
+            Text(stringResource(message), color = DarkRefTheme.TextSecondary,
+                style = MaterialTheme.typography.bodyMedium)
+            if (isOnline && !refreshing && current?.status == "unavailable" && !current.refreshFailed &&
+                (kind != "popular" || region != "GLOBAL")) {
+                TextButton(onClick = {
+                    if (kind != "popular") state.onKindChange("popular")
+                    if (region != "GLOBAL") state.onRegionChange("GLOBAL")
+                }) {
+                    Text(stringResource(R.string.chart_view_global), color = DarkRefTheme.TextPrimary)
+                }
+            }
         } else {
             // The source supplied by the server is authoritative. Never imply TikTok if another source is used.
             Text(
@@ -209,19 +218,23 @@ private fun HomeChartRow(entry: ChartEntry, isOnline: Boolean) {
     } else Modifier
     Surface(
         modifier = Modifier.fillMaxWidth().then(click),
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f)
+        shape = RoundedCornerShape(14.dp),
+        color = DarkRefTheme.SurfaceCard,
+        border = BorderStroke(1.dp, DarkRefTheme.HairlineBorder)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("#" + entry.rank, fontWeight = FontWeight.Bold, color = DarkRefTheme.AccentAmber)
+            Box(Modifier.size(36.dp).background(DarkRefTheme.SurfaceCardElevated, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                Text(entry.rank.toString(), fontWeight = FontWeight.ExtraBold, color = DarkRefTheme.AccentAmber)
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(entry.title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                Text(entry.title, fontWeight = FontWeight.SemiBold, color = DarkRefTheme.TextPrimary,
+                    style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(entry.artist + " · " + entry.source, color = DarkRefTheme.TextSecondary,
-                    style = MaterialTheme.typography.bodySmall)
+                    style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             if (link != null && isOnline) Icon(
                 imageVector = Icons.AutoMirrored.Rounded.OpenInNew,

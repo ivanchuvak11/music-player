@@ -161,7 +161,7 @@ fun SimilarTracksDialog(
                     enabled = !isLoading,
                     onClick = {
                         if (similarTracks.isNotEmpty()) {
-                            viewModel.playQueue(listOf(seedTrack) + similarTracks, 0)
+                            viewModel.playMix(listOf(seedTrack) + similarTracks, 0)
                         } else {
                             viewModel.playSimilarTracks(seedTrack)
                         }
@@ -270,7 +270,7 @@ fun SimilarTracksDialog(
                     itemsIndexed(similarTracks, key = { idx, t -> "${idx}_${t.id}" }) { idx, track ->
                         Surface(
                             onClick = {
-                                viewModel.playQueue(similarTracks, idx)
+                                viewModel.playMix(similarTracks, idx)
                                 onDismiss()
                             },
                             shape = RoundedCornerShape(12.dp),
@@ -320,7 +320,7 @@ fun SimilarTracksDialog(
 
                                 IconButton(
                                     onClick = {
-                                        viewModel.playQueue(similarTracks, idx)
+                                        viewModel.playMix(similarTracks, idx)
                                         onDismiss()
                                     },
                                     modifier = Modifier.size(40.dp)

@@ -75,12 +75,6 @@ async function buildBundle() {
           `,
         }));
 
-        builder.onResolve({ filter: /\/api\/lyricsApi(?:\.ts)?$/ }, (args) => ({
-          path: args.path, namespace: 'mock-lyrics',
-        }));
-        builder.onLoad({ filter: /.*/, namespace: 'mock-lyrics' }, () => ({
-          contents: `export const fetchLyrics = async () => ({ lines: [], synced: false });`,
-        }));
 
         builder.onResolve({ filter: /\/tauriBridge(?:\.[jt]sx?)?$/ }, (args) => ({
           path: args.path, namespace: 'mock-tauri',

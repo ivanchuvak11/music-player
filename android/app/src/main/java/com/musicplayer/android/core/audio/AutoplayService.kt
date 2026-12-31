@@ -178,8 +178,9 @@ object AutoplayService {
             return@withContext it
         }
 
-        val (cleanArtist, cleanTitle) = extractCleanMetadata(seedTrack)
-        val combinedQuery = "$cleanArtist $cleanTitle".trim()
+        val (cleanArtist, _) = extractCleanMetadata(seedTrack)
+        if (seedTrack.isLiveStream || cleanArtist == "Music") return@withContext emptyList()
+        val combinedQuery = "$cleanArtist official audio"
 
         // Extract YouTube video ID if available
         val videoId = if (seedTrack.id.startsWith("youtube_")) {
@@ -220,7 +221,7 @@ object AutoplayService {
             if (apiService != null) {
                 kotlinx.coroutines.withTimeoutOrNull(1500L) {
                     try {
-                        // Query 1: Track-specific match (remixes, originals, edits)
+                        // Query 1: Artist recordings without requesting versions of the seed
                         val q1Resp = apiService.searchSoundCloudTracks(combinedQuery, limit = 6)
                         if (q1Resp.isSuccessful) {
                             q1Resp.body()?.forEach { dto ->
@@ -288,8 +289,9 @@ object AutoplayService {
             }
         }
 
+        val ranked = MixSequence.rank(interleaved, seedTrack, strict = false, limit = limit)
         // Prefetch top 2 YouTube tracks for instant zero-buffer playback
-        val upcomingYtIds = interleaved
+        val upcomingYtIds = ranked
             .filter { it.id.startsWith("youtube_") }
             .take(2)
             .map { it.id.removePrefix("youtube_") }
@@ -297,13 +299,13 @@ object AutoplayService {
             YouTubeExtractorService.prefetchNextTracks(upcomingYtIds)
         }
 
-        Log.d(TAG, "Contextual similar tracks: got ${interleaved.size} (YT: ${filteredYt.size}, SC: ${filteredSc.size})")
-        if (interleaved.isNotEmpty()) {
+        Log.d(TAG, "Contextual similar tracks: got ${ranked.size} (YT: ${filteredYt.size}, SC: ${filteredSc.size})")
+        if (ranked.isNotEmpty()) {
             synchronized(similarCacheLock) {
-                contextualSimilarCache[cacheKey] = CachedSimilarTracks(interleaved, System.currentTimeMillis())
+                contextualSimilarCache[cacheKey] = CachedSimilarTracks(ranked, System.currentTimeMillis())
             }
         }
-        interleaved
+        ranked
     }
 
     /**
@@ -313,6 +315,7 @@ object AutoplayService {
         currentTrack: AudioTrack,
         existingIds: Set<String>,
         limit: Int = 15,
+        origin: AudioTrack = currentTrack,
         excludedSignatures: Set<String> = emptySet(),
         existingTracks: List<AudioTrack> = emptyList()
     ): List<AudioTrack> = withContext(Dispatchers.IO) {
@@ -341,9 +344,10 @@ object AutoplayService {
             val related = YouTubeExtractorService.getRelatedTracks(videoId, fetchCount)
                 .map { AudioTrack.fromYouTube(it, backendBase) }
             val filtered = filterAutoplayCandidates(related, currentTrack, existingIds, allExcludedSignatures, existingTracks)
-            if (filtered.isNotEmpty()) {
+            val ranked = MixSequence.rank(filtered, currentTrack, origin, limit = limit, related = true)
+            if (ranked.isNotEmpty()) {
                 Log.d(TAG, "Autoplay (related): got ${filtered.size} tracks")
-                return@withContext filtered.take(limit)
+                return@withContext ranked
             }
         }
 
@@ -354,8 +358,8 @@ object AutoplayService {
         collected.addAll(filterAutoplayCandidates(searched, currentTrack, existingIds, allExcludedSignatures, existingTracks))
 
         // If searching exact song title returned only duplicates/self, broaden to artist top songs
-        if (collected.isEmpty()) {
-            val (cleanArtist, _) = extractCleanMetadata(currentTrack)
+        if (MixSequence.rank(collected, currentTrack, origin, limit = 1).isEmpty()) {
+            val (cleanArtist, _) = extractCleanMetadata(origin)
             if (cleanArtist.isNotBlank() && !cleanArtist.equals("Music", ignoreCase = true)) {
                 val artistQuery = "$cleanArtist top songs"
                 Log.d(TAG, "Autoplay fallback: searching YouTube for \"$artistQuery\"")
@@ -366,7 +370,7 @@ object AutoplayService {
         }
 
         Log.d(TAG, "Autoplay (search): got ${collected.size} tracks for \"$searchQuery\"")
-        collected.take(limit)
+        MixSequence.rank(collected, currentTrack, origin, limit = limit)
     }
 
     private fun buildSearchQuery(track: AudioTrack): String {

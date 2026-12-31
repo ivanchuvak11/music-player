@@ -274,6 +274,7 @@ builder.Services.AddHttpClient(LicensedChartFeed.HttpClientName, client =>
 });
 builder.Services.AddSingleton<LicensedChartFeed>();
 builder.Services.AddSingleton<LastFmChartFeed>();
+builder.Services.AddSingleton<ListenBrainzChartFeed>();
 builder.Services.AddSingleton<IChartFeed, ConfiguredChartFeed>();
 builder.Services.AddSingleton<ChartService>();
 builder.Services.AddHostedService<ChartRefreshWorker>();

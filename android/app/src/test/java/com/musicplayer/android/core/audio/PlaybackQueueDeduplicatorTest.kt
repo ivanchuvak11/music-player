@@ -11,6 +11,67 @@ import org.junit.Test
 
 class PlaybackQueueDeduplicatorTest {
 
+    @Test
+    fun mixRejectsStaleConcurrentAndExhaustedPages() {
+        val first = track("youtube_a", "Harbor", "Amber")
+        val other = track("youtube_b", "Harbor", "Beacon")
+        val duplicate = first.copy(id = "soundcloud_a")
+        MixSession.start()
+        assertTrue(MixSession.begin(first) == null)
+        MixSession.start(listOf(first))
+        val token = requireNotNull(MixSession.begin(first))
+        assertTrue(MixSession.begin(first) == null)
+        fun append(id: Long, page: List<AudioTrack>, next: Boolean = false, off: Boolean = true) =
+            MixSession.accept(id, first, first.id, next, off, page, listOf(first))
+        try {
+            assertTrue(append(token, listOf(other), next = true).isEmpty())
+            assertTrue(append(token, listOf(other), off = false).isEmpty())
+            assertTrue(append(token, emptyList()).isEmpty())
+            assertEquals(listOf(other), append(token, listOf(first, duplicate, other, other)))
+            MixSession.finish(token)
+            val second = requireNotNull(MixSession.begin(first))
+            assertTrue(append(second, listOf(other, duplicate)).isEmpty())
+            MixSession.start(listOf(first))
+            assertTrue(append(second, listOf(other)).isEmpty())
+            val third = requireNotNull(MixSession.begin(first))
+            MixSession.invalidate()
+            assertTrue(append(third, listOf(other)).isEmpty())
+        } finally {
+            MixSession.start()
+        }
+    }
+
+
+    @Test
+    fun endedMixAppendsOnceAndNeverFallsBackToFirst() {
+        val player = FakePlaybackController(PlaybackState.REPEAT_MODE_OFF)
+        val a = track("youtube_A", "Red", "Amber")
+        val b = track("youtube_B", "Blue", "Amber")
+        val c = track("youtube_C", "Blue", "Beacon")
+        val initial = listOf(a, b)
+        player.setQueue(initial, 0, true)
+        MixSession.start(initial)
+        try {
+            player.simulateTrackEnded()
+            val token = requireNotNull(MixSession.begin(b))
+            player.simulateTrackEnded()
+            MixSession.appendToPlayer(token, player, b, initial, listOf(a, b, c, c), true)
+            MixSession.finish(token)
+            assertEquals(c, player.playbackState.value.currentTrack)
+            assertEquals(initial + c, player.playbackState.value.queue)
+            player.simulateTrackEnded()
+            val next = requireNotNull(MixSession.begin(c))
+            MixSession.appendToPlayer(next, player, c, initial + c, listOf(a, b), true)
+            assertTrue(player.playbackState.value.isEnded)
+            assertEquals(c, player.playbackState.value.currentTrack)
+            player.setQueue(listOf(a), 0, true)
+            MixSession.appendToPlayer(next, player, c, initial + c, listOf(b), true)
+            assertEquals(listOf(a), player.playbackState.value.queue)
+        } finally {
+            MixSession.start()
+        }
+    }
+
     private fun track(
         id: String,
         title: String,

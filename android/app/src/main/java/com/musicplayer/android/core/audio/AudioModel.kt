@@ -30,7 +30,8 @@ data class AudioTrack(
     val artworkUrl: String? = null,
     val durationMs: Long = 0L,
     val isLocal: Boolean = false,
-    val isLiveStream: Boolean = false
+    val isLiveStream: Boolean = false,
+    val genre: String? = null
 ) {
     fun toMediaItem(): MediaItem {
         val effectiveUriString = if (id.startsWith("youtube_") || audioUrl.contains("youtube.com") || audioUrl.contains("youtu.be")) {
@@ -156,6 +157,7 @@ data class AudioTrack(
             )
             return AudioTrack(
                 id = "soundcloud_${track.externalId}",
+                genre = track.genre,
                 title = track.title,
                 artist = track.artist,
                 audioUrl = streamUri,

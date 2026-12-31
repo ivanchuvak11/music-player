@@ -142,3 +142,8 @@ test('bundled installed notes exactly match the published 0.1.6 user-facing rele
   const body = readFileSync(new URL('../../release-notes/pc-v0.1.6.md',import.meta.url),'utf8');
   assert.deepEqual(bundledDesktopNotes('0.1.6'),parseDesktopReleaseNotes(body));
 });
+
+test('bundled installed notes exactly match the published 0.1.7 user-facing release body', () => {
+  const body = readFileSync(new URL('../../release-notes/pc-v0.1.7.md',import.meta.url),'utf8');
+  assert.deepEqual(bundledDesktopNotes('0.1.7'),parseDesktopReleaseNotes(body));
+});

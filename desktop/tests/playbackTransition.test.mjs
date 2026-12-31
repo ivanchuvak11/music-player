@@ -37,11 +37,20 @@ test('TopGlassPill + PlayerContext simulated playback transition with Repeat OFF
             const loaded = [];
             window.__mockAudio = {
               loaded,
+              clock: (time,playing,buffering=false) => {
+                mediaTime=time;
+                cbs.onTimeUpdate(time,0);
+                cbs.onStateChange(playing,buffering);
+              },
+              fail: () => { cbs.onStateChange(false,false); cbs.onError('fixture'); },
               emitEnded: () => { if (cbs.onEnded) cbs.onEnded(); },
             };
+            let mediaTime = 0;
             export const audioEngine = {
+              positionSeconds: () => mediaTime,
               setCallbacks: (next) => { cbs = next || {}; },
               loadAndPlay: async (track) => {
+                mediaTime = 0;
                 hasSrc = true;
                 loaded.push(track);
                 if (cbs.onStateChange) cbs.onStateChange(true, false);
@@ -51,7 +60,7 @@ test('TopGlassPill + PlayerContext simulated playback transition with Repeat OFF
               pause: () => { if (cbs.onStateChange) cbs.onStateChange(false, false); },
               fadeOutAndPause: async () => { if (cbs.onStateChange) cbs.onStateChange(false, false); },
               cancelFade: () => {},
-              seek: () => {},
+              seek: t => { mediaTime = t; },
               hasSource: () => hasSrc,
               prefetchTrack: () => {},
               setVolume: () => {},
@@ -60,12 +69,6 @@ test('TopGlassPill + PlayerContext simulated playback transition with Repeat OFF
           `,
         }));
 
-        builder.onResolve({ filter: /\/api\/lyricsApi(?:\.ts)?$/ }, (args) => ({
-          path: args.path, namespace: 'mock-lyrics',
-        }));
-        builder.onLoad({ filter: /.*/, namespace: 'mock-lyrics' }, () => ({
-          contents: `export const fetchLyrics = async () => ({ lines: [], synced: false });`,
-        }));
 
         builder.onResolve({ filter: /\/(tauriBridge|TrackActionsMenu)(?:\.[jt]sx?)?$/ }, (args) => ({
           path: args.path, namespace: 'mock-misc',
@@ -78,7 +81,7 @@ test('TopGlassPill + PlayerContext simulated playback transition with Repeat OFF
             export const getIslandHostHealth = async () => false;
             export const pushIslandStateToHost = async () => {};
             export const registerToggleShortcutInTauri = async () => {};
-            export const subscribeHostActions = async () => () => {};
+            export const subscribeHostActions = async cb => { window.hostAction=cb; return () => {}; };
             export const toggleIslandOnHost = async () => {};
             export const closeMainWindow = null;
             export const isMainWindowMaximized = null;
@@ -105,7 +108,7 @@ test('TopGlassPill + PlayerContext simulated playback transition with Repeat OFF
       '--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
       '--disable-sync', '--disable-extensions', '--disable-gpu', '--mute-audio',
       '--host-resolver-rules=MAP * ~NOTFOUND',
-      '--user-data-dir=' + join(dir, 'profile'), '--virtual-time-budget=20000', '--dump-dom', pathToFileURL(page).href,
+      '--user-data-dir=' + join(dir, 'profile'), '--virtual-time-budget=40000', '--dump-dom', pathToFileURL(page).href,
     ], { windowsHide: true, timeout: 60000 });
     const report = stdout.match(/<pre id="report">([\s\S]*?)<\/pre>/)?.[1] ?? 'no test output';
     console.log(report);
